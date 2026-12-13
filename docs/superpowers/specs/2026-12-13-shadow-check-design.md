@@ -92,8 +92,9 @@ predecessor, within the month.
   `refresh_data.sh --no-train --shadow` (or an equivalent flag) refreshes and uploads the raw
   archive, then dispatches `shadow.yml`.
 - The monthly line on the 3rd stays as it is (refresh, then Train). If the 3rd is a Monday,
-  both run; the concurrency group (below) orders the GitHub side, and refresh_data.sh must
-  not run twice at once on the host (a lock file, `flock`).
+  both run. refresh_data.sh already holds a lock (`flock -n`, exits 0 if another run has
+  it), so the weekly run then skips that week's check; acceptable, the next Monday checks.
+  The concurrency group (below) orders the GitHub side.
 - refresh_data.sh closes its open "Training data refresh failed" issue after a successful
   run (comment "fixed by the run of <date>"), so only a failure that persists stays open.
   The issue text says "raw-data refresh", not "monthly".
@@ -167,6 +168,11 @@ missing files). An error fails the run; it never writes a partial manifest.
   come from the current manifest (jq, no checkout, keeping that job's no-install rule).
   *(Call made in review: the concurrency group alone does not cover a pending run being
   replaced by a newer pending one.)*
+- A rerun of Train in the same month must not republish a revoked version: training/ci.py
+  today only treats "version equals the manifest entry" as already published. It also
+  treats a version in `revoked` as not to be published (no gate, no upload, a note in the
+  run), so the rerun neither fails on the existing asset nor undoes the revoke.
+  *(Found in review.)*
 - The weekly upload overwrites `raw.tar.gz` mid-month. The monthly run trains with cutoff =
   the 1st and ignores later rows; `check_data_reaches` only needs data up to the cutoff.
   No change needed; the builder confirms it with a test.
