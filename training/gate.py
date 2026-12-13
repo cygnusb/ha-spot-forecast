@@ -1,9 +1,16 @@
 """Quality gate of the monthly training: the candidate against the published models.
 
-Both are scored on the target days of one full month that neither has trained on: the
-candidate by its walk-forward predictions (monthly refit), a previous model by predicting
-the same dataset rows with its trees. ``training.ci`` picks the previous models to compare
-with and passes the best of them.
+Both are scored on the rows of one full month that neither has trained on: target day
+*and* issue day in the month (``gate_rows``). The candidate is scored by its walk-forward
+predictions (monthly refit), a previous model by predicting the same dataset rows with its
+trees. ``training.ci`` picks the previous models to compare with and passes the best of them.
+
+Why the issue day counts: the walk-forward predicts a row with the refit of its issue
+month. A row issued at the end of the month before (D+3 for the 2nd) comes from a refit a
+month of data short of a previous model trained up to the month start, which made the gate
+fail for every zone in December 2026 although the candidate's refit for the month predicted
+exactly what the previous model did. On the remaining rows both models have seen the same
+data, so the gate catches what changed in the data or the code since the previous model.
 """
 
 from __future__ import annotations
@@ -23,29 +30,33 @@ from .report import Predictions, _ct, _num, accuracy, mean_over_horizons
 TOLERANCE = 1.0  # EUR/MWh (0.1 ct/kWh) the candidate's MAE may exceed the previous model's
 
 
-def _in_month(target_date: np.ndarray, month_start: date) -> np.ndarray:
+def gate_rows(anchor: np.ndarray, target_date: np.ndarray, month_start: date) -> np.ndarray:
+    """Rows with the target day and the issue day (anchor) in the calendar month."""
     end = (month_start + timedelta(days=32)).replace(day=1)
     return np.fromiter(
-        (month_start <= d < end for d in target_date), dtype=bool, count=len(target_date)
-    )
+        (month_start <= a and month_start <= d < end for a, d in zip(anchor, target_date,
+                                                                       strict=True)),
+        dtype=bool,
+        count=len(target_date),
+    )  # fmt: skip
 
 
 def month_metrics(p: Predictions, month_start: date) -> dict:
-    """``rows``, ``mae``, ``naive_mae`` and ``skill`` (EUR/MWh) over the target days of the
+    """``rows``, ``mae``, ``naive_mae`` and ``skill`` (EUR/MWh) over the ``gate_rows`` of the
     calendar month; as ``report.evaluate``'s "all": per horizon, then the mean over them."""
-    in_month = _in_month(p.target_date, month_start)
+    in_month = gate_rows(p.anchor, p.target_date, month_start)
     horizons = {str(k): accuracy(p.subset(in_month & (p.h == k))) for k in HORIZONS}
     return mean_over_horizons(horizons)
 
 
 def previous_model_predictions(model: ModelFile, ds: Dataset, month_start: date) -> Predictions:
-    """The dataset rows with a target day in the month, predicted by ``model``.
+    """The dataset's ``gate_rows`` of the month, predicted by ``model``.
 
     A composite model predicts the parent zone's rows (``Dataset.X_parent``) with its parent
     model and blends, as the integration does. Out of sample only if ``model.train_cutoff``
     <= ``month_start``; the caller checks that.
     """
-    rows = ds.subset(_in_month(ds.target_date, month_start))
+    rows = ds.subset(gate_rows(ds.anchor, ds.target_date, month_start))
 
     def predict(m: ModelFile, r: Dataset) -> list[np.ndarray]:
         # decode reads only scale and mean7, which the Dataset carries per row like FeatureMatrix
@@ -129,7 +140,8 @@ def render_markdown(result: GateResult, month_start: date) -> str:
     lines = [
         f"## Quality gate: {'passed' if result.passed else 'FAILED'}",
         "",
-        f"Target days in {month_start:%Y-%m}, out of sample for both models. {result.reason}.",
+        f"Target and issue days in {month_start:%Y-%m}, out of sample for both models. "
+        f"{result.reason}.",
         "",
         "| model | MAE | naive MAE | skill | rows |",
         "|---|---|---|---|---|",

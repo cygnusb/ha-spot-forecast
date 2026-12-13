@@ -39,22 +39,21 @@ def test_month_metrics_matches_evaluate_for_full_window():
     rows = [(SEPT + timedelta(days=d), k) for d in range(30) for k in range(1, 7)]
     rows = [r for r in rows if rng.random() > 0.2]  # unequal rows per horizon
     p = _predictions(rng, *map(list, zip(*rows, strict=True)))
-    # every target day is in September and every anchor is >= since: both select all rows
-    since = min(p.anchor)
-    overall = evaluate(p, since, date(2025, 10, 1), peak_threshold=200.0)["all"]
+    # every target day is in September; both select the rows issued from 1 September on
+    overall = evaluate(p, SEPT, date(2025, 10, 1), peak_threshold=200.0)["all"]
     got = month_metrics(p, SEPT)
     assert set(got) == {"mae", "naive_mae", "skill", "rows"}
-    assert got["rows"] == len(rows) == overall["rows"]
+    assert got["rows"] == overall["rows"] == sum(a >= SEPT for a in p.anchor) < len(rows)
     for key in ("mae", "naive_mae", "skill"):
         assert got[key] == pytest.approx(overall[key])
     assert 0 < got["skill"] < 1
 
 
-def test_month_metrics_counts_only_target_days_in_the_month():
+def test_month_metrics_counts_only_rows_issued_for_and_in_the_month():
     rng = np.random.default_rng(1)
-    targets = [date(2025, 8, 31), SEPT, date(2025, 9, 30), date(2025, 10, 1)]
-    p = _predictions(rng, targets, [1, 1, 1, 1])
-    assert month_metrics(p, SEPT)["rows"] == 2
+    targets = [date(2025, 8, 31), SEPT, date(2025, 9, 2), date(2025, 9, 30), date(2025, 10, 1)]
+    p = _predictions(rng, targets, [1, 1, 1, 1, 1])
+    assert month_metrics(p, SEPT)["rows"] == 2  # 1 September was issued on 31 August
     assert month_metrics(p, date(2025, 11, 1)) == {
         "rows": 0,
         "mae": None,
@@ -65,7 +64,8 @@ def test_month_metrics_counts_only_target_days_in_the_month():
 
 def test_previous_model_predictions_decode_the_month_rows(tiny_model_file):
     rng = np.random.default_rng(2)
-    targets = [date(2025, 8, 30), date(2025, 8, 31), SEPT, date(2025, 9, 15), date(2025, 10, 1)]
+    # D+1 rows: 2 September is the first target day issued in September
+    targets = [date(2025, 8, 31), SEPT, date(2025, 9, 2), date(2025, 9, 15), date(2025, 10, 1)]
     n = len(targets)
     ds = Dataset(
         X=rng.normal(size=(n, len(FEATURE_NAMES))),
@@ -153,3 +153,35 @@ def test_gate_fails_on_metrics_that_are_not_finite(candidate, previous):
     result = evaluate_gate(candidate, previous)
     assert not result.passed
     assert "not finite" in result.reason or "no rows" in result.reason
+
+
+def test_gate_rows_need_the_issue_day_in_the_month_too(tiny_model_file):
+    """A row with its target day in the month but issued before it (D+3 for the 2nd) is
+    predicted in the walk-forward by the previous month's refit, a month of data short of
+    a previous model trained up to the month start. Both models are scored without such
+    rows, so a candidate equal to the previous model on the rest ties it (December 2026:
+    every zone failed the gate on those rows alone)."""
+    rng = np.random.default_rng(3)
+    targets = [date(2025, 9, 2), date(2025, 9, 2), date(2025, 9, 20), date(2025, 9, 30)]
+    h = [3, 1, 2, 1]  # the first is issued on 30 August
+    n = len(targets)
+    ds = Dataset(
+        X=rng.normal(size=(n, len(FEATURE_NAMES))),
+        y_price=rng.normal(80, 30, n),
+        times=np.empty(n, dtype=object),
+        h=np.array(h),
+        anchor=np.array([t - timedelta(days=k) for t, k in zip(targets, h, strict=True)]),
+        target_date=np.array(targets, dtype=object),
+        mean7=rng.normal(80, 10, n),
+        scale=rng.uniform(50, 100, n),
+        p_lastweek=rng.normal(80, 30, n),
+    )
+    previous = previous_model_predictions(tiny_model_file, ds, SEPT)
+    np.testing.assert_array_equal(previous.target_date, ds.target_date[1:])
+
+    candidate = _predictions(rng, targets, h)
+    candidate.median[1:] = candidate.actual[1:] + 5.0
+    candidate.median[0] = candidate.actual[0] + 500.0  # the stale refit, far off
+    m = month_metrics(candidate, SEPT)
+    assert m["rows"] == 3 == len(previous.h)
+    assert m["mae"] == pytest.approx(5.0)

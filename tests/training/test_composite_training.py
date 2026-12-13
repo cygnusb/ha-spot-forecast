@@ -179,7 +179,7 @@ def test_gate_scores_a_previous_composite_model_on_the_blend(trained, tmp_path):
     month = date(2026, 9, 1)
     m = dk.model
     got = gate.previous_model_predictions(m, dk.dataset, month)
-    rows = dk.dataset.subset(gate._in_month(dk.dataset.target_date, month))
+    rows = dk.dataset.subset(gate.gate_rows(dk.dataset.anchor, dk.dataset.target_date, month))
     own = m.median.predict(rows.X) * rows.scale + rows.mean7
     parent = m.parent.median.predict(rows.X_parent) * rows.parent_scale + rows.parent_mean7
     np.testing.assert_allclose(got.median, 0.5 * own + 0.5 * parent, rtol=1e-12)
