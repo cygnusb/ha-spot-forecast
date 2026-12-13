@@ -210,7 +210,9 @@ and they reach your install **separately from integration releases**:
   DE-LU's own gate fails) and are skipped that month if DE-LU's training
   errors.
 * A **quality gate** compares each zone's model out of sample with the zone's
-  published model on the last month. It is published only if its error is no
+  published model on the last month, on the hours both the target day and the
+  issue day of which lie in that month, so both models have seen the same data.
+  It is published only if its error is no
   more than 0.1 ct worse and it beats the naive baseline; otherwise the
   workflow opens an issue and publishes nothing for that zone. The other zones
   are published all the same.
