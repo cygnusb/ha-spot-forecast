@@ -101,21 +101,33 @@ predecessor, within the month.
 ### Workflow `shadow.yml`
 
 - Trigger: `workflow_dispatch` only (dispatched by the host; also usable by hand).
-- Concurrency: one group shared with train.yml's publish job (e.g. rename train.yml's group
-  or add a `models-release` group to both jobs that write the manifest), `cancel-in-progress:
-  false`, so the manifest never has two writers.
-- Steps: checkout, Python with training/requirements.lock, restore `raw.tar.gz`, download
-  `manifest.json` and, per zone, the active model and its predecessor; run
-  `python -m training.shadow` (new module); if it decided a revoke, upload the new manifest
-  (`gh release upload models manifest.json --clobber`) and open + close the info issue.
-- Permissions: `contents: write`, `issues: write`. No environment, no required reviewers.
+- Concurrency: the same workflow-level group as train.yml (`train`), `cancel-in-progress:
+  false`, so a shadow run and a Train run do not overlap. *(Call made in review.)*
+- Two jobs, as train.yml (the project keeps the token that can write away from third-party
+  code; *answered by the project*):
+  - `check` (read-only `contents: read`): checkout, Python with training/requirements.lock,
+    restore `raw.tar.gz`, download `manifest.json` and the zone models it needs; run
+    `python -m training.shadow`; upload its outputs (new manifest if any, `issue.md` per
+    revoke, summary) as an artifact.
+  - `revoke` (`contents: write`, `issues: write`; installs nothing, no checkout; gh, jq,
+    sha256sum only): runs only if the artifact holds a new manifest. Checks every asset the
+    new manifest references against the release (name exists, sha256 and size match), as
+    train.yml's publish does. Downloads the *current* manifest again and applies the change
+    to it (union of `revoked`, the re-pointed zone entries), so nothing written in between
+    is lost; uploads it with `--clobber`; opens and closes the info issue per revoke.
+- No environment, no required reviewers.
 
 ### Module `training/shadow.py`
 
 Per zone in the manifest:
 
 1. Active model = the manifest entry. Skip the zone (reason logged) if it is revoked
-   already, or if fewer than 14 complete target days exist with issue day >= its cutoff.
+   already, if it is **not the newest model of the zone in the release** (revoked ones
+   included), or if fewer than 14 complete target days exist with issue day >= its cutoff.
+   The newest-model rule means a predecessor reinstated by a revoke is never judged in turn,
+   so revokes cannot cascade back through older models. *(Call made in review.)* An active
+   model that stays in place for longer (its successor failed the gate) keeps being judged,
+   over its whole window since its cutoff.
 2. Predecessor = the newest model of the zone in the release that is older (earlier
    cutoff), not revoked, and loads with this code (feature schema). If none, skip
    ("no comparable predecessor", e.g. after a feature-schema change).
@@ -127,8 +139,10 @@ Per zone in the manifest:
    day's rows (all horizons); d = active − predecessor per day. Revoke if
    - at least 14 days, and
    - mean(d) > 1.0 (the gate's tolerance), and
-   - the one-sided 95 % lower bound of mean(d) from a day-block bootstrap
-     (10 000 resamples, fixed seed, so a rerun gives the same answer) is > 0.
+   - the one-sided 95 % lower bound of mean(d) from a circular block bootstrap over days
+     with 3-day blocks (10 000 resamples, fixed seed, so a rerun gives the same answer) is
+     > 0. *(Call made in review: neighbouring days are correlated through the weather, so
+     resampling single days would understate the spread and revoke too readily.)*
    Otherwise keep.
 5. On a revoke: add the active version to `revoked`, set the zone's entry to the
    predecessor with `manifest_entry` built from the predecessor's files in the release
@@ -145,6 +159,14 @@ missing files). An error fails the run; it never writes a partial manifest.
 - train.yml's gate already skips revoked models and compares with the best of up to two
   older non-revoked models, and requires the manifest's model to be among them. After a
   revoke the manifest points at the predecessor, so the next monthly run compares with it.
+- train.yml's `train` job reads the manifest at its start and its `publish` job uploads a
+  manifest built from that copy up to hours later; a revoke in between would be undone
+  (the anti-goal "flapping"). Besides the shared concurrency group, train.yml's publish job
+  downloads the current manifest right before uploading and merges: the zones this run
+  published replace their entries, every other entry and the union of both `revoked` lists
+  come from the current manifest (jq, no checkout, keeping that job's no-install rule).
+  *(Call made in review: the concurrency group alone does not cover a pending run being
+  replaced by a newer pending one.)*
 - The weekly upload overwrites `raw.tar.gz` mid-month. The monthly run trains with cutoff =
   the 1st and ignores later rows; `check_data_reaches` only needs data up to the cutoff.
   No change needed; the builder confirms it with a test.
@@ -162,7 +184,7 @@ compared, mean daily difference and its lower bound, the manifest now pointing a
 - Whether the row selector generalisation lives in gate.py or a small shared helper.
 - The bootstrap implementation details beyond the rule above (numpy, seeded).
 - Tests: decision rule (clear worse → revoke; noisy/small difference → keep; < 14 days →
-  skip), predecessor choice (revoked/older/schema), manifest rewrite keeps other zones and
+  skip; active not the newest → skip), predecessor choice (revoked/older/schema), manifest rewrite keeps other zones and
   `revoked`, composite zone scoring, idempotence (a second run after a revoke changes
   nothing), workflow structure tests in tests/test_workflows.py as for train.yml.
 - Docs: docs/model.md (model updates section) and the crontab lines in refresh_data.sh's
