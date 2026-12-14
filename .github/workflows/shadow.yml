@@ -96,6 +96,11 @@ jobs:
             404) echo "::notice::No models release yet: nothing to check"; echo "manifest=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
             *) echo "::error::GitHub answered HTTP $code for the models release"; exit 1 ;;
           esac
+          # a body that does not parse is an error, not a release without a manifest
+          if ! jq -e '.assets | type == "array"' "$RUNNER_TEMP/models.json" >/dev/null; then
+            echo "::error::The models release JSON has no list of assets"
+            exit 1
+          fi
           if ! jq -e '.assets | any(.name == "manifest.json")' "$RUNNER_TEMP/models.json" >/dev/null; then
             echo "::notice::The models release has no manifest.json: nothing to check"
             echo "manifest=false" >> "$GITHUB_OUTPUT"
@@ -168,11 +173,29 @@ jobs:
       - name: Check the predecessors' files in the release
         # The manifest may only point at files that are in the release as its entry describes
         # them: downloaded again and checked against the entry's SHA-256 and size, not against
-        # GitHub's digest.
+        # GitHub's digest. First the artifact's strings, before any is used in a path, a
+        # pattern or a title: zone and versions of the expected shape (\A and \z, as jq's $
+        # also matches before a final newline), the entry the predecessor's, its files named
+        # after it and in this repository's models release.
+        env:
+          CHECK: |
+            type == "array" and all(.[];
+              .zone as $z
+              | ($z | type == "string" and test("\\A[a-z0-9_]+\\z"))
+                and ([.revoked, .predecessor]
+                  | all(type == "string" and test("\\A" + $z + "-[0-9]{4}-[0-9]{2}\\z")))
+                and .entry.version == .predecessor
+                and .entry.model.name == .predecessor + ".json.gz"
+                and .entry.backfill.name == .predecessor + ".backfill.json.gz"
+                and ([.entry.model, .entry.backfill]
+                  | all(.url == "https://github.com/\($repo)/releases/download/models/\(.name)")))
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/check"
-          jq -e 'all(.[]; .entry.version == .predecessor)' out/revokes.json >/dev/null
+          if ! jq -e --arg repo "$GH_REPO" "$CHECK" out/revokes.json >/dev/null; then
+            echo "::error::out/revokes.json holds an unexpected zone, version or file"
+            exit 1
+          fi
           files=$(jq -er '.[] | .entry.model, .entry.backfill | "\(.name) \(.sha256) \(.size)"' out/revokes.json)
           while read -r name sha size; do
             gh release download models -p "$name" -D "$RUNNER_TEMP/check"
@@ -202,16 +225,29 @@ jobs:
 
       - name: Tell the owner
         # One info issue per revoked model, opened and closed at once; never a second one for
-        # the same model, also when an earlier run's issue was closed.
+        # the same model, also when an earlier run's issue was closed. One that an earlier run
+        # opened but did not close (it failed in between) is closed now.
+        env:
+          # "<number> <state>" of the issue with this exact title, an open one first
+          FIND: |
+            [.[] | select(.title == $t)] | (map(select(.state == "OPEN")) + .) | first // empty
+            | "\(.number) \(.state)"
         run: |
           set -o pipefail
+          closing="No action needed; installs switch back on their next daily check."
           changes=$(jq -er '.[] | "\(.zone) \(.revoked)"' out/revokes.json)
           while read -r zone version; do
             title="Model $version revoked automatically"
-            found=$(gh issue list --state all --search "in:title \"$title\"" --json number,title \
-              | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
+            found=$(gh issue list --state all --search "in:title \"$title\"" --json number,title,state \
+              | jq -r --arg t "$title" "$FIND")
             if [ -n "$found" ]; then
-              echo "::notice::Issue #$found already tells of $version: not opening another"
+              read -r number state <<< "$found"
+              if [ "$state" = OPEN ]; then
+                gh issue close "$number" --comment "$closing"
+                echo "::notice::Issue #$number of $version was still open: closed it"
+              else
+                echo "::notice::Issue #$number already tells of $version: not opening another"
+              fi
               continue
             fi
             {
@@ -219,5 +255,5 @@ jobs:
               echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             } >> "out/issue-$zone.md"
             url=$(gh issue create --title "$title" --body-file "out/issue-$zone.md")
-            gh issue close "${url##*/}" --comment "No action needed; installs switch back on their next daily check."
+            gh issue close "${url##*/}" --comment "$closing"
           done <<< "$changes"

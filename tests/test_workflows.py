@@ -567,15 +567,109 @@ def test_shadow_apply_runs_on_the_current_manifest():
 
 
 def test_shadow_issue_is_opened_once_and_closed():
-    run = _step(_steps(_load("shadow.yml"), "revoke"), "revoked automatically")["run"]
+    step = _step(_steps(_load("shadow.yml"), "revoke"), "revoked automatically")
+    run = step["run"]
     assert 'title="Model $version revoked automatically"' in run
-    assert "--state all" in run and "select(.title == $t)" in run
+    assert "--state all" in run and "--json number,title,state" in run
+    assert '"$FIND"' in run and "select(.title == $t)" in step["env"]["FIND"]
     assert run.index("--state all") < run.index("gh issue create")
-    assert run.index("gh issue create") < run.index("gh issue close")
-    assert "No action needed; installs switch back on their next daily check." in run
+    create = run.index("gh issue create")
+    assert create < run.index('gh issue close "${url##*/}" --comment "$closing"')
+    assert 'closing="No action needed; installs switch back on their next daily check."' in run
     assert "actions/runs/$GITHUB_RUN_ID" in run
     # a failing `gh issue list` must not read as "no issue yet"
     assert "set -o pipefail" in run
+
+
+def test_shadow_issue_left_open_by_an_earlier_run_is_closed():
+    # a run that opened the issue but failed before closing it, then a rerun
+    step = _step(_steps(_load("shadow.yml"), "revoke"), "revoked automatically")
+    run = step["run"]
+    found = run.index('if [ -n "$found" ]; then')
+    is_open = run.index('if [ "$state" = OPEN ]; then', found)
+    close = run.index('gh issue close "$number" --comment "$closing"', is_open)
+    assert close < run.index("continue", found) < run.index("gh issue create")
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_shadow_issue_lookup_prefers_the_open_one():
+    find = "[" + _step(_steps(_load("shadow.yml"), "revoke"), "$FIND")["env"]["FIND"] + "]"
+    t = "Model de_lu-2026-09 revoked automatically"
+    issues = [
+        {"number": 7, "title": "Model de_lu-2026-09 revoked automatically (old)", "state": "OPEN"},
+        {"number": 5, "title": t, "state": "CLOSED"},
+        {"number": 6, "title": t, "state": "OPEN"},
+    ]
+    assert _jq(find, issues, t=t) == ["6 OPEN"]
+    assert _jq(find, issues[:2], t=t) == ["5 CLOSED"]
+    assert _jq(find, issues[:1], t=t) == []
+    assert _jq(find, [], t=t) == []
+
+
+def test_shadow_reads_a_malformed_models_release_as_an_error():
+    run = _step(_steps(_load("shadow.yml"), "check"), "releases/tags/models")["run"]
+    ok = run.index("200) ;;")
+    valid = run.index("""jq -e '.assets | type == "array"' "$RUNNER_TEMP/models.json\"""")
+    nothing = run.index('any(.name == "manifest.json")')
+    assert ok < valid < nothing
+    assert "exit 1" in run[valid:nothing] and "exit 0" not in run[valid:nothing]
+
+
+_MODELS = "https://github.com/o/r/releases/download/models/"
+
+
+def _revoke(**change) -> list[dict]:
+    base = _MODELS
+    good = {
+        "zone": "de_lu",
+        "revoked": "de_lu-2026-09",
+        "predecessor": "de_lu-2026-08",
+        "entry": {
+            "version": "de_lu-2026-08",
+            "model": {"name": "de_lu-2026-08.json.gz", "url": base + "de_lu-2026-08.json.gz"},
+            "backfill": {
+                "name": "de_lu-2026-08.backfill.json.gz",
+                "url": base + "de_lu-2026-08.backfill.json.gz",
+            },
+        },
+    }
+    for key, value in change.items():
+        *path, last = key.split("__")
+        node = good
+        for k in path:
+            node = node[k]
+        node[last] = value
+    return [good]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"zone": "de_lu\n"},
+        {"zone": "../x"},
+        {"zone": "DE_LU"},
+        {"zone": 1},
+        {"revoked": "de_lu-2026-9"},
+        {"revoked": "dk1-2026-09"},
+        {"revoked": "de_lu-2026-09\n"},
+        {"predecessor": "de_lu-2026-08 x"},
+        {"entry__version": "de_lu-2026-07"},
+        {"entry__model__name": "*"},
+        {"entry__model__url": "https://github.com/o/r/releases/download/models/*"},
+        {"entry__backfill__name": "de_lu-2026-08.json.gz"},
+        {"entry__backfill__url": "https://example.com/de_lu-2026-08.backfill.json.gz"},
+        {"entry__model__url": _MODELS.replace("/o/r/", "/x/r/") + "de_lu-2026-08.json.gz"},
+    ],
+)
+def test_shadow_revoke_job_checks_the_artifacts_strings(change):
+    step = _step(_steps(_load("shadow.yml"), "revoke"), "$CHECK")
+    assert 'jq -e --arg repo "$GH_REPO" "$CHECK" out/revokes.json' in step["run"]
+    check = step["env"]["CHECK"]
+    assert _jq(check, _revoke(), repo="o/r") is True
+    assert _jq(check, _revoke(**change), repo="o/r") is False
+    # before any string from the artifact is used
+    assert step["run"].index("$CHECK") < step["run"].index("gh release download")
 
 
 def test_shadow_verifies_the_predecessor_files_before_the_manifest():
