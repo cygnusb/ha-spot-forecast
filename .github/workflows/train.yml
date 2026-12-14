@@ -12,7 +12,9 @@ name: Train
 # Two jobs, so the token that can write never meets third-party code: `train` installs the
 # hash-locked training dependencies and runs the training with a read-only token; `publish`
 # installs nothing and checks nothing out, it only takes train's files (workflow artifacts)
-# to the releases and the issues.
+# to the releases and the issues. The publish job merges its manifest with the current one right
+# before the upload, because the weekly shadow check (shadow.yml) may have revoked a model
+# since the train job read the manifest; both workflows share the `train` concurrency group.
 #
 # No schedule and no fetch: GitHub-hosted runners time out at Open-Meteo (2026-11-03), so
 # training/refresh_data.sh fetches on a host of ours from cron, uploads the archive and starts
@@ -238,19 +240,31 @@ jobs:
         if: needs.train.outputs.passed != '' && needs.train.outputs.manifest == 'true'
         # The versioned assets are immutable: uploaded without --clobber, so an existing name
         # fails the step. The manifest goes up last and once, so it never names an asset that
-        # is not there yet, and only if it names these very files (and versions). The release
-        # notes get the new reports on top of the earlier ones.
+        # is not there yet, and only if it names these very files (and versions). Right before
+        # that it is merged into the current manifest: the zones of this run replace theirs, the
+        # rest (a revoke or a re-pointed zone of the weekly shadow check) stays as it is now.
+        # The release notes get the new reports on top of the earlier ones.
         env:
           PASSED: ${{ needs.train.outputs.passed }}
+          MERGE: |
+            . as $new | $cur[0] as $c
+            | ($passed | split(" ") | map(select(. != "") | sub("-[0-9]{4}-[0-9]{2}$"; ""))) as $zs
+            | (((($c.revoked // []) + ($new.revoked // [])) | unique)) as $r
+            | $c | .zones = ($c.zones + ($new.zones | with_entries(select(.key as $k | $zs | index($k)))))
+            | .updated = $new.updated
+            | if ($r | length) > 0 then .revoked = $r else del(.revoked) end
         run: |
-          for version in $PASSED; do
-            zone="${version%-[0-9][0-9][0-9][0-9]-[0-9][0-9]}"
-            for kind in model backfill; do
-              jq -er --arg z "$zone" --arg v "$version" --arg k "$kind" \
-                '.zones[$z] | select(.version == $v) | .[$k] | "\(.sha256)  out/\($z)/\(.name)"' \
-                out/manifest.json | sha256sum -c -
+          check_manifest() {
+            for version in $PASSED; do
+              zone="${version%-[0-9][0-9][0-9][0-9]-[0-9][0-9]}"
+              for kind in model backfill; do
+                jq -er --arg z "$zone" --arg v "$version" --arg k "$kind" \
+                  '.zones[$z] | select(.version == $v) | .[$k] | "\(.sha256)  out/\($z)/\(.name)"' \
+                  out/manifest.json | sha256sum -c -
+              done
             done
-          done
+          }
+          check_manifest
           if ! gh release view models >/dev/null 2>&1; then
             gh release create models --title "Models" --latest=false --prerelease --notes "Rolling release of the published models. manifest.json lists the current model of every zone."
           fi
@@ -263,6 +277,14 @@ jobs:
               printf '\n---\n\n'
             } >> "$RUNNER_TEMP/new-notes.md"
           done
+          # Captured, not piped: a failing gh fails the step instead of passing as "no manifest".
+          assets=$(gh release view models --json assets -q '.assets[].name')
+          if grep -qx manifest.json <<< "$assets"; then
+            gh release download models -p manifest.json -D "$RUNNER_TEMP/current" --clobber
+            jq --slurpfile cur "$RUNNER_TEMP/current/manifest.json" --arg passed "$PASSED" "$MERGE" out/manifest.json > "$RUNNER_TEMP/merged.json"
+            mv "$RUNNER_TEMP/merged.json" out/manifest.json
+          fi
+          check_manifest
           gh release upload models out/manifest.json --clobber
           gh release view models --json body -q .body > "$RUNNER_TEMP/earlier-notes.md"
           cat "$RUNNER_TEMP/new-notes.md" "$RUNNER_TEMP/earlier-notes.md" > "$RUNNER_TEMP/notes.md"

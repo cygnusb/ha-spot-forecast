@@ -594,3 +594,45 @@ def test_shadow_verifies_the_predecessor_files_before_the_manifest():
     assert uploads == [
         ["gh", "release", "upload", "models", "$RUNNER_TEMP/manifest.json", "--clobber"]
     ]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_train_publish_merges_with_the_current_manifest():
+    merge = _step(_steps(_load("train.yml"), "publish"), "gh release upload models")["env"]["MERGE"]
+    new = {  # read hours ago
+        "format": 1,
+        "updated": "N",
+        "zones": {
+            "de_lu": {"version": "de_lu-2027-01"},
+            "dk1": {"version": "dk1-2026-12"},
+            "nl": {"version": "nl-2026-12"},
+        },
+    }
+    cur = {  # the shadow check revoked dk1 since
+        "format": 1,
+        "updated": "C",
+        "revoked": ["dk1-2026-12"],
+        "zones": {
+            "de_lu": {"version": "de_lu-2026-12"},
+            "dk1": {"version": "dk1-2026-11"},
+            "nl": {"version": "nl-2026-12"},
+        },
+    }
+    got = _jq(merge, new, cur=cur, passed="de_lu-2027-01")
+    assert got["zones"]["de_lu"]["version"] == "de_lu-2027-01"  # this run's zone
+    assert got["zones"]["dk1"]["version"] == "dk1-2026-11"  # the revoke is kept
+    assert got["revoked"] == ["dk1-2026-12"] and got["updated"] == "N"
+    assert "revoked" not in _jq(merge, new, cur={**cur, "revoked": []}, passed="de_lu-2027-01")
+
+
+def test_train_publish_merges_right_before_the_manifest_upload():
+    run = _step(_steps(_load("train.yml"), "publish"), "gh release upload models")["run"]
+    assets = run.index('gh release upload models "out/$zone')
+    merge = run.index('"$MERGE"')
+    assert assets < merge < run.index("gh release upload models out/manifest.json --clobber")
+    # the sha check runs before the asset uploads and again on the merged manifest
+    lines = run.splitlines()
+    calls = [i for i, line in enumerate(lines) if line.strip() == "check_manifest"]
+    assert len(calls) == 2
+    first, second = (sum(len(x) + 1 for x in lines[:i]) for i in calls)
+    assert first < assets and second > merge
