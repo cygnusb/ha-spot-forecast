@@ -9,14 +9,16 @@ One zone per run; ``training.ci_zones`` runs every zone and chains the manifests
 Besides the training outputs (see ``training.train``) it writes to ``--out``:
 
 - ``gate.json``: the gate result, plus the candidate ``version``, the gate ``month``,
-  ``already_published`` and ``override`` (whether ``--accept-incomparable`` was used);
+  ``already_published``, ``revoked`` and ``override`` (whether ``--accept-incomparable`` was used);
 - ``release-notes.md``: the accuracy report and the gate table (and the override, if used);
 - ``manifest.json``: the previous manifest with this zone's new entry, only if the gate passed;
 - ``issue.md``: the issue body, only if the gate failed.
 
 A published version is never replaced: if the previous manifest already lists this zone's
 version (a rerun in the same month), ``gate.json`` says ``already_published`` and none of the
-other three files is written.
+other three files is written. The same holds for a version the manifest lists as revoked (by
+the shadow check): ``gate.json`` says ``revoked`` and ``already_published``, so a rerun never
+republishes it.
 
 The gate month is the last full month before the cutoff. The candidate is compared with
 the best of the previous models (``--previous-model``, repeatable): the model the manifest
@@ -261,7 +263,8 @@ def run(argv: list[str], max_iter: int = 600, today: date | None = None) -> int:
     published = _published_version(old_manifest, result.model.zone)
     month = gate_month(args.cutoff)
     candidate = month_metrics(result.predictions, month)
-    already_published = published == result.version
+    revoked = result.version in revoked_versions(old_manifest)
+    already_published = published == result.version or revoked
     previous, note, comparable = _previous_metrics(
         args.previous_model,
         None if already_published else published,  # a rerun: nothing to compare, see below
@@ -286,6 +289,7 @@ def run(argv: list[str], max_iter: int = 600, today: date | None = None) -> int:
         "version": result.version,
         "month": f"{month:%Y-%m}",
         "already_published": already_published,
+        "revoked": revoked,
         "override": overridden,
         **asdict(verdict),
     }
@@ -298,11 +302,18 @@ def run(argv: list[str], max_iter: int = 600, today: date | None = None) -> int:
     if already_published:
         for path in (notes_path, manifest_path, issue_path):
             path.unlink(missing_ok=True)
-        print(
-            f"{result.version} is already published: a published version is never replaced, "
-            f"nothing to upload (gate {'passed' if verdict.passed else 'FAILED'}: "
-            f"{verdict.reason})"
-        )
+        if revoked:
+            print(
+                f"{result.version} is revoked: a revoked version is never published again, "
+                f"nothing to upload (gate {'passed' if verdict.passed else 'FAILED'}: "
+                f"{verdict.reason})"
+            )
+        else:
+            print(
+                f"{result.version} is already published: a published version is never "
+                f"replaced, nothing to upload (gate {'passed' if verdict.passed else 'FAILED'}: "
+                f"{verdict.reason})"
+            )
         return 0
     notes = result.report_path.read_text() + "\n" + gate.render_markdown(verdict, month)
     if overridden:

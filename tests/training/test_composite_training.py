@@ -6,7 +6,6 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 import gzip
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,53 +17,9 @@ from core.model import dump_model, load_model, sample_check
 from core.zones import DE_LU, DK1
 from training import ci, gate, train
 from training.dataset import build_dataset, load_raw
-from training.fetch import month_chunks, price_zones
+from training.fetch import price_zones
 
-FIRST, LAST = date(2026, 6, 1), date(2026, 9, 30)
 CUTOFF = "2026-10-01"
-
-
-def _hours(a: date, b: date) -> list[datetime]:
-    t = datetime(a.year, a.month, a.day, tzinfo=UTC)
-    return [t + timedelta(hours=i) for i in range(((b - a).days + 1) * 24)]
-
-
-def _raw_dir(root: Path) -> Path:
-    """DE-LU and DK1 prices, the weather of every DK1 point (the DE-LU ones included) and
-    the installed capacity, June to September 2026, in the layout of ``training.fetch``."""
-    rng = np.random.default_rng(0)
-    hours = _hours(FIRST - timedelta(days=1), LAST + timedelta(days=1))
-    daily = 60 + 25 * np.sin(np.arange(len(hours)) / 24 * 2 * np.pi)
-    for code, shift in (("DE-LU", 0.0), ("DK1", 8.0)):
-        noisy = daily + shift + rng.normal(0, 5, len(hours))
-        price = {"unix_seconds": [int(t.timestamp()) for t in hours],
-                 "price": [round(float(v), 2) for v in noisy]}  # fmt: skip
-        (root / "prices" / code).mkdir(parents=True)
-        (root / "prices" / code / "2026-06_6m.json").write_text(json.dumps(price))
-    (root / "weather").mkdir()
-    for points, variables in DK1.point_sets():
-        for name in points:
-            for a, b in month_chunks(FIRST, LAST):
-                times = _hours(a, b)
-                hourly = {"time": [f"{t:%Y-%m-%dT%H:%M}" for t in times]}
-                for v in variables:
-                    for offset in range(2, 8):
-                        hourly[f"{v}_previous_day{offset}"] = list(
-                            np.round(rng.uniform(0, 30, len(times)), 1)
-                        )
-                doc = {"utc_offset_seconds": 0, "hourly": hourly}
-                (root / "weather" / f"{name}_{a:%Y-%m}.json").write_text(json.dumps(doc))
-    months = [f"{m:02d}.2026" for m in range(1, 11)]
-    installed = {
-        "time": months,
-        "production_types": [
-            {"name": "Solar AC", "data": [100.0 + i for i in range(len(months))]},
-            {"name": "Wind onshore", "data": [70.0] * len(months)},
-            {"name": "Wind offshore", "data": [9.0] * len(months)},
-        ],
-    }
-    (root / "installed_power.json").write_text(json.dumps(installed))
-    return root
 
 
 def test_fetch_gets_the_price_inputs_too():
@@ -73,8 +28,8 @@ def test_fetch_gets_the_price_inputs_too():
 
 
 @pytest.fixture(scope="module")
-def raw_dir(tmp_path_factory):
-    return _raw_dir(tmp_path_factory.mktemp("raw"))
+def raw_dir(synthetic_raw_dir):
+    return synthetic_raw_dir
 
 
 def test_dk1_raw_has_de_lu_prices_weather_and_capacity(raw_dir):

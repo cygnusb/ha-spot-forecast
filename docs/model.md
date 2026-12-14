@@ -216,6 +216,13 @@ and they reach your install **separately from integration releases**:
   more than 0.1 ct worse and it beats the naive baseline; otherwise the
   workflow opens an issue and publishes nothing for that zone. The other zones
   are published all the same.
+* Every Monday the same host fetches the new data again and a second workflow
+  compares each zone's published model with the one before it, on the days
+  since the newer one's training cutoff, which neither has trained on. If the
+  newer model is clearly worse (over at least 21 days, by more than
+  0.1 ct/kWh on average, and by more than that even at the low end of what the
+  days allow), it is revoked automatically: the manifest points back to the
+  model before it, and installs switch back on their next daily check.
 * Published models go to the rolling
   [`models` release](https://github.com/cygnusb/ha-spot-forecast/releases/tag/models),
   with a manifest listing version, file, SHA-256, feature schema, training

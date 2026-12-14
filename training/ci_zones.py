@@ -121,7 +121,7 @@ def run(argv: list[str], max_iter: int = 600, today: date | None = None) -> int:
                 already_published=gate["already_published"],
             )
             if gate["already_published"]:
-                pass  # a published version is never replaced: nothing to upload or report
+                pass  # already published or revoked, never replaced: nothing to upload or report
             elif not gate["passed"]:
                 summary["failed"].append(gate["version"])
             elif (out / "manifest.json").exists():
