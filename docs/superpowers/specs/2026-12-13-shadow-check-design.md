@@ -124,7 +124,7 @@ Per zone in the manifest:
 
 1. Active model = the manifest entry. Skip the zone (reason logged) if it is revoked
    already, if it is **not the newest model of the zone in the release** (revoked ones
-   included), or if fewer than 14 complete target days exist with issue day >= its cutoff.
+   included), or if fewer than 21 complete target days exist with issue day >= its cutoff.
    The newest-model rule means a predecessor reinstated by a revoke is never judged in turn,
    so revokes cannot cascade back through older models. *(Call made in review.)* An active
    model that stays in place for longer (its successor failed the gate) keeps being judged,
@@ -141,13 +141,15 @@ Per zone in the manifest:
    month, Energy-Charts publishes it with a lag. *(Call made while planning.)*
 4. Decision rule (EUR/MWh, median only): per target day, the MAE of each model over that
    day's rows (all horizons); d = active − predecessor per day. Revoke if
-   - at least 14 days, and
+   - at least 21 days, and
    - mean(d) > 1.0 (the gate's tolerance), and
-   - the one-sided 95 % lower bound of mean(d) from a circular block bootstrap over days
-     with 3-day blocks (10 000 resamples, fixed seed, so a rerun gives the same answer) is
-     > 0. *(Call made in review: neighbouring days are correlated through the weather, so
-     resampling single days would understate the spread and revoke too readily.)*
-   Otherwise keep.
+   - the one-sided 99 % lower bound of mean(d) from a circular block bootstrap over days
+     with 7-day blocks (10 000 resamples, fixed seed, so a rerun gives the same answer) is
+     > 1.0 as well. *(Call made in review: neighbouring days are correlated through the
+     weather, so resampling single days would understate the spread and revoke too
+     readily.)* Measured: with 14 days, 3-day blocks, 95 % and a bound above 0 about one in
+     five models that are not worse would be revoked; *(changed after the final review)*.
+   A day with a NaN difference keeps the model (counted in the summary). Otherwise keep.
 5. On a revoke: add the active version to `revoked`, set the zone's entry to the
    predecessor with `manifest_entry` built from the predecessor's files in the release
    (bytes downloaded and hashed, not copied from an old manifest), keep all other zones as
@@ -192,7 +194,7 @@ compared, mean daily difference and its lower bound, the manifest now pointing a
 - Exact flag names in refresh_data.sh and how the dispatch passes no inputs or a few.
 - Whether the row selector generalisation lives in gate.py or a small shared helper.
 - The bootstrap implementation details beyond the rule above (numpy, seeded).
-- Tests: decision rule (clear worse → revoke; noisy/small difference → keep; < 14 days →
+- Tests: decision rule (clear worse → revoke; noisy/small difference → keep; < 21 days →
   skip; active not the newest → skip), predecessor choice (revoked/older/schema), manifest rewrite keeps other zones and
   `revoked`, composite zone scoring, idempotence (a second run after a revoke changes
   nothing), workflow structure tests in tests/test_workflows.py as for train.yml.

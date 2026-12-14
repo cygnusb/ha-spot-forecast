@@ -10,21 +10,26 @@ model and of the older ones downloaded; ``--assets`` is the release JSON of the 
 Per zone in the manifest, the active model (the manifest's) is compared with its
 predecessor: the newest older model of the zone in the release that is not revoked, loads
 with this code and has an earlier cutoff (``choose``). A zone is skipped if its model is
-revoked already or is not the newest of the zone in the release (revoked ones count), so a
-predecessor reinstated by a revoke is never judged in turn and revokes cannot cascade back.
-A model that does not fit this code (feature schema or list, ``ModelMismatch``) is skipped
-too. An inconsistent release is an error, not a skip: the release's assets do not list the
-manifest's model, its file is missing or holds another zone or version, or a model file is
-corrupt (``ModelCorrupt``), so a truncated download never lets an older model back in
-silently. The raw data of a zone is loaded only once it has a model and a predecessor to
-compare.
+revoked already or is not the newest of the zone in the release (revoked ones count), or a
+version in the manifest's ``revoked`` list sorts after it (also once that file is gone from
+the release), so a predecessor reinstated by a revoke is never judged in turn and revokes
+cannot cascade back. A model that does not fit this code (feature schema or list,
+``ModelMismatch``) is skipped too, and so is a window of fewer than ``MIN_DAYS`` days since
+the cutoff (without scoring). An inconsistent release is an error, not a skip: the
+release's assets do not list the manifest's model, its file is missing or holds another
+zone or version, or a model file is corrupt (``ModelCorrupt``), so a truncated download
+never lets an older model back in silently. The raw data of a zone is loaded only once it
+has a model and a predecessor to compare.
 
 Both models are scored on the same rows of the raw archive: issued on or after the active
 model's cutoff, for a target day up to the last complete day of the data, each with the
 installed capacity it carries. Only the median forecast counts (EUR/MWh). The active model
-is revoked if it is clearly worse than its predecessor: at least ``MIN_DAYS`` days, a mean
-daily difference above ``gate.TOLERANCE`` and a one-sided 95 % lower bound of that mean
-above 0 (circular block bootstrap over days, as neighbouring days are not independent).
+is revoked if it is clearly worse than its predecessor: at least ``MIN_DAYS`` (21) days, a
+mean daily difference above ``gate.TOLERANCE`` and a one-sided 99 % lower bound of that mean
+above ``gate.TOLERANCE`` too (circular block bootstrap over days in 7-day blocks, as
+neighbouring days are not independent). The weekly looks at the same model would revoke one
+that is not worse far too often with a laxer rule. A day with a NaN difference keeps the
+model and is counted in the summary.
 
 It writes to ``--out``:
 
@@ -34,7 +39,7 @@ It writes to ``--out``:
   it to the current manifest.
 - ``summary.md``: per zone the days compared and the verdict, or why it was skipped, with
   the last complete day of the raw data for every zone that was compared (or skipped for
-  too few days), so a raw archive that stopped growing shows.
+  too few days, with the window), so a raw archive that stopped growing shows.
 - ``issue-<slug>.md``: the info issue body, one per revoke.
 
 They are written only after every zone has run: an error (bad manifest, inconsistent
@@ -66,11 +71,11 @@ from .manifest import FORMAT, manifest_entry, revoked_versions
 from .report import Predictions, _ct
 from .train import _last_valid_hour
 
-MIN_DAYS = 14
-BLOCK_DAYS = 3
+MIN_DAYS = 21
+BLOCK_DAYS = 7
 RESAMPLES = 10_000
 SEED = 0
-CONFIDENCE = 0.95
+CONFIDENCE = 0.99
 
 
 def _with_capacity(X: np.ndarray, model: ModelFile) -> np.ndarray:
@@ -162,23 +167,28 @@ class Verdict:
 
 
 def decide(d: np.ndarray) -> Verdict:
-    """Revoke iff there are ``MIN_DAYS`` days, the mean daily difference is above
-    ``TOLERANCE`` and its one-sided lower bound is above 0."""
+    """Revoke iff there are ``MIN_DAYS`` days, none of them NaN, the mean daily difference
+    is above ``TOLERANCE`` and so is its one-sided lower bound."""
     n = len(d)
     mean = float(np.mean(d)) if n else float("nan")
     nan = float("nan")
     if n < MIN_DAYS:
         return Verdict(n, mean, nan, False, f"fewer than {MIN_DAYS} days ({n}) to judge")
+    missing = int(np.isnan(d).sum())
+    if missing:
+        return Verdict(
+            n, mean, nan, False, f"{missing} of {n} days have no daily difference (NaN)"
+        )  # fmt: skip
     if not mean > TOLERANCE:
         return Verdict(
             n, mean, nan, False,
             f"mean daily difference {mean:.2f} EUR/MWh is not more than {TOLERANCE:.2f}",
         )  # fmt: skip
     lower = bootstrap_lower_bound(d)
-    if not lower > 0:
+    if not lower > TOLERANCE:
         return Verdict(
             n, mean, lower, False,
-            f"lower bound {lower:.2f} of the mean daily difference is not > 0",
+            f"lower bound {lower:.2f} of the mean daily difference is not > {TOLERANCE:.2f}",
         )  # fmt: skip
     return Verdict(
         n, mean, lower, True,
@@ -187,9 +197,13 @@ def decide(d: np.ndarray) -> Verdict:
     )  # fmt: skip
 
 
+def _version_pattern(slug: str) -> str:
+    return rf"{re.escape(slug)}-\d{{4}}-\d{{2}}"
+
+
 def zone_versions(asset_names: list[str], slug: str) -> list[str]:
     """The zone's model versions among the release's assets, oldest first."""
-    pattern = re.compile(rf"{re.escape(slug)}-\d{{4}}-\d{{2}}\.json\.gz")
+    pattern = re.compile(rf"{_version_pattern(slug)}\.json\.gz")
     return sorted(n.removesuffix(".json.gz") for n in asset_names if pattern.fullmatch(n))
 
 
@@ -220,6 +234,14 @@ def choose(
         raise ValueError(f"the release has no model file of {active_version}")
     if versions[-1] != active_version:
         return f"{active_version} is not the newest model of the zone: {versions[-1]} is newer"
+    pattern = re.compile(_version_pattern(slug))
+    newer_revoked = sorted(v for v in revoked if pattern.fullmatch(v) and v > active_version)
+    if newer_revoked:
+        # a revoke reinstated it: also when the revoked model's file is gone from the release
+        return (
+            f"{active_version} is not the newest model of the zone: "
+            f"{newer_revoked[-1]} (revoked) is newer"
+        )
     data = _model_path(previous, slug, active_version).read_bytes()
     try:
         active = load_model(data)
@@ -279,7 +301,7 @@ def _issue(slug: str, active: ModelFile, pred: ModelFile, days: np.ndarray, v: V
         f"- Its one-sided {CONFIDENCE * 100:.0f} % lower bound: {_eur_ct(v.lower)}\n"
         "\n"
         f"The rule: at least {MIN_DAYS} days, a mean daily difference above {TOLERANCE:.2f} "
-        f"EUR/MWh and a lower bound above 0. {active.version} is revoked and "
+        f"EUR/MWh and a lower bound above that too. {active.version} is revoked and "
         f"the manifest now points at {pred.version}.\n"
     )
 
@@ -334,12 +356,22 @@ def run(argv: list[str]) -> int:
         raw = load_raw(args.raw, zone_by_slug(slug))  # only a zone to compare needs raw data
         last = last_complete_day(raw)
         known = f" (last complete day {last or 'none: a series has no data'})"
-        if last is None or last < active.train_cutoff + timedelta(days=1):
-            why = f"fewer than {MIN_DAYS} days: no complete target day after {active.train_cutoff}"
+        cutoff = active.train_cutoff
+        if last is None or last < cutoff + timedelta(days=1):
+            why = f"fewer than {MIN_DAYS} days: no complete target day after {cutoff}"
             lines.append(f"- {slug}: skipped: {why}{known}")
             continue
+        pair = f"{active.version} vs {pred.version}"
+        if (last - cutoff).days < MIN_DAYS:  # not worth scoring
+            window = f"{cutoff + timedelta(days=1)} \u2013 {last}, {(last - cutoff).days} days"
+            lines.append(f"- {slug}: skipped: fewer than {MIN_DAYS} days ({pair}, {window}){known}")
+            continue
         days, verdict = _score(raw, last, active, pred)
-        head = f"- {slug}: {active.version} vs {pred.version}, {_window(days)}{known}"
+        if len(days) < MIN_DAYS:  # days without rows (gaps in the data)
+            why = f"fewer than {MIN_DAYS} days ({pair}, {_window(days)})"
+            lines.append(f"- {slug}: skipped: {why}{known}")
+            continue
+        head = f"- {slug}: {pair}, {_window(days)}{known}"
         lines.append(f"{head}: {'REVOKE' if verdict.revoke else 'keep'}: {verdict.reason}")
         if not verdict.revoke:
             continue

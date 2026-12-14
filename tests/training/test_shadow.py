@@ -168,31 +168,76 @@ def test_daily_differences_need_the_same_rows():
 
 
 def test_clearly_worse_is_revoked():
-    d = 3.0 + np.random.default_rng(0).normal(0, 1.0, 20)
+    d = 3.0 + np.random.default_rng(0).normal(0, 1.0, 21)
     v = decide(d)
-    assert v.revoke and v.days == 20 and v.mean > 1.0 and v.lower > 0
-    assert v.reason.startswith("active worse by ") and "over 20 days (95 % lower bound" in v.reason
+    assert v.revoke and v.days == 21 and v.mean > 1.0 and v.lower > 1.0
+    assert v.reason.startswith("active worse by ") and "over 21 days (99 % lower bound" in v.reason
 
 
 @pytest.mark.parametrize(
     ("d", "why"),
     [
-        (np.array([12.0, -9.0] * 10), "lower bound"),  # mean 1.5, lower bound below 0
-        (np.full(20, 0.8), "not more than 1.00"),  # below the tolerance
-        (np.full(13, 5.0), "fewer than 14 days"),
+        (np.array([12.0, -9.0] * 14), "lower bound"),  # mean 1.5, lower bound below 0
+        # mean 2.0 and a lower bound between 0 and 1: worse, but not clearly by more than 1
+        (2.0 + np.repeat([2.0, -2.0] * 2, 7), "is not > 1.00"),
+        (np.full(28, 0.8), "not more than 1.00"),  # below the tolerance
+        (np.full(20, 5.0), "fewer than 21 days"),
     ],
 )
 def test_keeps_unless_clearly_worse(d, why):
     v = decide(d)
     assert not v.revoke and why in v.reason
-    if len(d) < 14:
+    if len(d) < 21:
         assert np.isnan(v.lower)
 
 
+def test_a_lower_bound_between_0_and_the_tolerance_keeps():
+    d = 2.0 + np.repeat([2.0, -2.0] * 2, 7)  # weeks 2 better and 2 worse than the mean
+    assert 0 < bootstrap_lower_bound(d) < 1.0
+    assert not decide(d).revoke
+
+
+def test_nan_days_keep_and_are_counted():
+    d = np.full(28, 5.0)
+    d[[3, 9]] = np.nan
+    v = decide(d)
+    assert not v.revoke and "2 of 28 days have no daily difference (NaN)" in v.reason
+
+
 def test_bootstrap_is_reproducible_and_blocks_widen_it():
-    d = np.repeat(np.random.default_rng(2).normal(1, 3, 10), 3)  # runs of 3 equal days
+    d = np.repeat(np.random.default_rng(2).normal(1, 3, 4), 7)  # runs of 7 equal days
     assert bootstrap_lower_bound(d) == bootstrap_lower_bound(d)
-    assert bootstrap_lower_bound(d, block=3) < bootstrap_lower_bound(d, block=1)
+    assert bootstrap_lower_bound(d, block=shadow.BLOCK_DAYS) < bootstrap_lower_bound(d, block=1)
+
+
+def _ar1(rng: np.random.Generator, n: int, rho: float, s: float) -> np.ndarray:
+    """AR(1) noise with marginal standard deviation ``s``."""
+    e = rng.normal(0, s * np.sqrt(1 - rho**2), n)
+    x = np.empty(n)
+    x[0] = rng.normal(0, s)
+    for i in range(1, n):
+        x[i] = rho * x[i - 1] + e[i]
+    return x
+
+
+def revoke_share(mean: float, s: float, looks: tuple[int, ...], models: int, seed: int) -> float:
+    """The share of ``models`` simulated models (daily differences: ``mean`` plus AR(1)
+    noise, rho 0.5) that ``decide`` revokes at one of the weekly ``looks`` (days)."""
+    rng = np.random.default_rng(seed)
+    hits = 0
+    for _ in range(models):
+        d = mean + _ar1(rng, max(looks), 0.5, s)
+        hits += any(decide(d[:n]).revoke for n in looks)
+    return hits / models
+
+
+def test_a_model_that_is_not_worse_is_rarely_revoked():
+    # the spec's anti-goal: no false revokes. Weekly looks at 21 and 28 days, correlated days
+    assert revoke_share(0.0, 8.0, (21, 28), models=200, seed=1) <= 0.10
+
+
+def test_a_clearly_worse_model_is_mostly_revoked():
+    assert revoke_share(8.0, 4.0, (28,), models=200, seed=2) >= 0.8
 
 
 PRED_CUTOFF, ACTIVE_CUTOFF = date(2026, 8, 1), date(2026, 9, 1)
@@ -324,6 +369,7 @@ def test_zone_versions_are_the_zones_model_files_in_order():
     [
         ("revoked", "already revoked"),
         ("newer asset", "not the newest model of the zone"),
+        ("newer revoked, not in the release", "not the newest model of the zone"),
         ("no predecessor", "no comparable predecessor"),
         ("predecessor revoked, older one used", None),
         ("predecessor not downloaded, older one used", None),
@@ -342,6 +388,8 @@ def test_choose(case, why, tmp_path, de_lu_models):
         revoked = [active.version]
     elif case == "newer asset":
         extra = ["de_lu-2026-10.json.gz"]
+    elif case == "newer revoked, not in the release":
+        revoked = ["de_lu-2026-10"]
     elif case == "no predecessor":
         files = {active.version: active}
     elif case == "predecessor revoked, older one used":
@@ -371,6 +419,43 @@ def test_choose(case, why, tmp_path, de_lu_models):
         assert isinstance(got, str) and why in got
 
 
+def test_choose_ignores_other_zones_revoked_versions(tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    files = {"de_lu": {pred.version: pred, active.version: active}}
+    revoked = ["dk1-2027-01", "xde_lu-2027-01", "de_lu-2027-01-x"]  # none of them de_lu's
+    prev, assets = _release(tmp_path, {"de_lu": active.version}, files, revoked=revoked)
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    got = shadow.choose(manifest, names, "de_lu", prev)
+    assert isinstance(got, tuple) and (got[0].version, got[1].version) == (
+        active.version, pred.version,
+    )  # fmt: skip
+
+
+def test_choose_the_release_must_list_the_active_model(tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    prev, assets = _release(
+        tmp_path, {"de_lu": active.version}, {"de_lu": {pred.version: pred, active.version: active}}
+    )
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    names.remove(f"{active.version}.json.gz")
+    with pytest.raises(ValueError, match="the release has no model file of de_lu-2026-09"):
+        shadow.choose(manifest, names, "de_lu", prev)
+
+
+def test_choose_the_active_file_must_hold_the_active_version(tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    prev, assets = _release(
+        tmp_path, {"de_lu": active.version}, {"de_lu": {pred.version: pred, active.version: active}}
+    )
+    (prev / "de_lu" / f"{active.version}.json.gz").write_bytes(dump_model(pred))
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    with pytest.raises(ValueError, match="the file of de_lu-2026-09 holds de_lu de_lu-2026-08"):
+        shadow.choose(manifest, names, "de_lu", prev)
+
+
 def test_choose_needs_the_active_file(tmp_path, de_lu_models):
     pred, active = de_lu_models
     prev, assets = _release(
@@ -383,15 +468,23 @@ def test_choose_needs_the_active_file(tmp_path, de_lu_models):
         shadow.choose(manifest, names, "de_lu", prev)
 
 
-def test_too_few_days_are_skipped(synthetic_raw_dir, tmp_path, de_lu_models):
+def test_too_few_days_are_skipped(synthetic_raw_dir, tmp_path, de_lu_models, monkeypatch):
     pred, worse = de_lu_models
-    worse = replace(worse, train_cutoff=date(2026, 9, 20))  # 10 target days to 2026-09-30
+    worse = replace(worse, train_cutoff=date(2026, 9, 12))  # 18 target days to 2026-09-30
     prev, assets = _release(
         tmp_path, {"de_lu": worse.version}, {"de_lu": {pred.version: pred, worse.version: worse}}
     )
     out = tmp_path / "out"
+
+    def no_scoring(*args):
+        raise AssertionError("a window that is too short is not scored")
+
+    monkeypatch.setattr(shadow, "_score", no_scoring)
     assert _run(synthetic_raw_dir, prev, assets, out) == 0
-    assert "fewer than 14 days" in (out / "summary.md").read_text()
+    assert (
+        "- de_lu: skipped: fewer than 21 days (de_lu-2026-09 vs de_lu-2026-08, "
+        "2026-09-13 \u2013 2026-09-30, 18 days) (last complete day 2026-09-30)\n"
+    ) in (out / "summary.md").read_text()
     assert json.loads((out / "revokes.json").read_text()) == []
 
 
