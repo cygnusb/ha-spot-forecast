@@ -14,7 +14,8 @@
 #    with --shadow, start the Shadow check workflow instead, unless a Train run is waiting
 #    (both share a concurrency group, and joining it would cancel the waiting run).
 #
-# A failure opens (or keeps) one GitHub issue and uploads nothing; a good run closes it.
+# A failure opens (or keeps) one GitHub issue, saying whether the archive was uploaded
+# already (a failure before the upload uploads nothing); a good run closes it.
 #
 # Setup on the host, as a user without sudo:
 #   curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
@@ -67,6 +68,7 @@ export GH_TOKEN
 
 log="$BASE/fetch.log"
 step=""
+uploaded=false
 
 title="Training data refresh failed"
 
@@ -80,8 +82,14 @@ fail() {
   local body="$BASE/issue.md"
   {
     echo "The raw-data refresh on $(hostname -f) failed in: $step."
-    echo "Nothing was uploaded and no workflow was started. Rerun"
-    echo "\`training/refresh_data.sh\` on the host once the cause is gone: the fetch resumes."
+    if [ "$uploaded" = true ]; then
+      echo "The new archive was uploaded to the training-data release; the workflow this run"
+      echo "was to start may not have started. Look at the Actions tab, and start it by hand"
+      echo "or rerun \`training/refresh_data.sh\` (same option) once the cause is gone."
+    else
+      echo "Nothing was uploaded and no workflow was started. Rerun"
+      echo "\`training/refresh_data.sh\` on the host once the cause is gone: the fetch resumes."
+    fi
     echo
     echo '```'
     tail -n 60 "$log" 2>/dev/null || true
@@ -127,6 +135,7 @@ fi
 # Also a release created by hand: the Marketplace (and HACS) must never offer it.
 gh release edit training-data --prerelease --latest=false > /dev/null
 gh release upload training-data "$BASE/raw.tar.gz" --clobber
+uploaded=true
 echo "$(date -Is) uploaded raw.tar.gz ($(du -h "$BASE/raw.tar.gz" | cut -f1))"
 
 if [ "$train" = true ]; then

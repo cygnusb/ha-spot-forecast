@@ -771,3 +771,18 @@ def test_refresh_script_closes_its_issue_after_a_good_run():
     line = next(ln for ln in script.splitlines() if "gh issue close" in ln)
     assert line.rstrip().endswith("|| true")
     assert "Nothing was uploaded and no workflow was started." in script
+
+
+def test_refresh_script_failure_text_says_whether_it_uploaded():
+    script = REFRESH.read_text()
+    # set before anything can fail (set -u, and the ERR trap reads it)
+    assert script.index("uploaded=false") < script.index("trap ")
+    upload = script.index('gh release upload training-data "$BASE/raw.tar.gz" --clobber')
+    flag = script.index("uploaded=true")
+    assert upload < flag < script.index("gh workflow run train.yml --ref main")
+    assert flag < script.index("gh run list --workflow train.yml")
+    fail = script[script.index("fail() {") : script.index("trap ")]
+    branch = fail.index('if [ "$uploaded" = true ]; then')
+    after = fail.index("The new archive was uploaded to the training-data release", branch)
+    before = fail.index("Nothing was uploaded and no workflow was started.", branch)
+    assert branch < after < fail.index("else", branch) < before
