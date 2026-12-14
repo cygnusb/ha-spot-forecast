@@ -139,6 +139,7 @@ def test_ci_writes_manifest_only_on_pass(run_ci, trained, monkeypatch, tmp_path,
     assert gate["passed"] is passed
     assert (gate["version"], gate["month"]) == ("de_lu-2025-10", "2025-09")
     assert gate["already_published"] is False
+    assert gate["revoked"] is False
     # both models scored on the same September rows
     assert gate["candidate"]["rows"] == gate["previous"]["rows"] > 0
     assert gate["candidate"]["mae"] > 0 and gate["previous"]["mae"] > 0
@@ -184,11 +185,33 @@ def test_ci_never_republishes_a_published_version(run_ci, monkeypatch, tmp_path,
     assert code == 0
     gate = json.loads((out / "gate.json").read_text())
     assert gate["already_published"] is True
+    assert gate["revoked"] is False
     assert gate["passed"] is passed
     assert gate["version"] == "de_lu-2025-10"
     for name in ("manifest.json", "release-notes.md", "issue.md"):
         assert not (out / name).exists(), name
     assert "de_lu-2025-10 is already published" in capsys.readouterr().out
+
+
+@needs_raw
+def test_ci_never_republishes_a_revoked_version(run_ci, tmp_path, capsys):
+    # revoked by the shadow check; the manifest points back at the predecessor
+    doc = {
+        "format": 1,
+        "updated": "x",
+        "zones": {"de_lu": {"version": "de_lu-2025-09"}},
+        "revoked": ["de_lu-2025-10"],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(doc))
+    out, code = run_ci("--previous-manifest", str(tmp_path / "manifest.json"))
+    assert code == 0
+    gate = json.loads((out / "gate.json").read_text())
+    assert gate["revoked"] is True and gate["already_published"] is True
+    for name in ("manifest.json", "release-notes.md", "issue.md"):
+        assert not (out / name).exists(), name
+    assert "de_lu-2025-10 is revoked: a revoked version is never published again" in (
+        capsys.readouterr().out
+    )
 
 
 def _manifest(path: Path, **zones: str) -> Path:

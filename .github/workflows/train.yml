@@ -165,9 +165,9 @@ jobs:
 
       - name: Read the gate results
         id: gate
-        # A zone's version is either to publish, failed or already published (a rerun in a
-        # month whose version the manifest already lists: a published version is never
-        # replaced, so nothing is uploaded or reported for it).
+        # A zone's version is either to publish, failed or already published or revoked (a
+        # rerun in a month whose version the manifest already lists or has revoked: such a
+        # version is never replaced, so nothing is uploaded or reported for it).
         run: |
           passed=$(jq -r '.passed | join(" ")' out/summary.json)
           failed=$(jq -r '.failed | join(" ")' out/summary.json)
@@ -179,7 +179,7 @@ jobs:
             exit 1
           fi
           jq -r '.zones[] | select(.already_published == true)
-            | "::notice::\(.version) is already published and is never replaced: nothing uploaded"' \
+            | "::notice::\(.version) is already published or revoked and is never replaced: nothing uploaded"' \
             out/summary.json
           {
             echo "read=true"
