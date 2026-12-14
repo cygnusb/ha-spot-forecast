@@ -89,6 +89,7 @@ Expected: FAIL (`KeyError: 'revoked'`). If the research raw data is missing loca
 **Interfaces:**
 - Produces in `training/gate.py`: `predict_rows(model: ModelFile, rows: Dataset) -> Predictions`. This is the body of today's `previous_model_predictions` from `predict(...)` on, including the composite blend. `previous_model_predictions(model, ds, month_start)` becomes `predict_rows(model, ds.subset(gate_rows(...)))`.
 - Produces in `training/shadow.py`:
+  - `with_model_capacity(rows: Dataset, model: ModelFile) -> Dataset`: a copy of ``rows`` whose capacity columns (`core.features.CAPACITY_NAMES` present in `model.features`) hold `model.capacity`, and, for a composite model, whose `X_parent` capacity columns hold `model.parent.capacity`. That is what the integration feeds (`run_forecast` uses `model.capacity`); the raw archive has no capacity for the running month (Energy-Charts publishes it with a lag), so without this both models would score on NaN capacity.
   - constants `MIN_DAYS = 14`, `BLOCK_DAYS = 3`, `RESAMPLES = 10_000`, `SEED = 0`, `CONFIDENCE = 0.95`. Use `gate.TOLERANCE` for the 1.0.
   - `last_complete_day(raw: RawData) -> date | None` returns the last local day (in `raw.zone.tz`) that every series covers to its end. The series are prices, `extra_prices` and every weather series, the same set as `train.check_data_reaches`. Per series it is `(last_valid_hour + 1 h).astimezone(tz).date() - 1 day`, and the result is the minimum over all series. It is `None` if a series has no data. Reuse `train._last_valid_hour`.
   - `window_rows(ds: Dataset, cutoff: date, last_day: date) -> np.ndarray` returns a bool mask: `anchor >= cutoff and target_date <= last_day`.
@@ -108,13 +109,19 @@ def test_predict_rows_is_what_the_gate_scores(tiny_model_file):
     b = gate.predict_rows(tiny_model_file, ds.subset(gate.gate_rows(ds.anchor, ds.target_date, month)))
     np.testing.assert_array_equal(a.median, b.median)
 
+def test_with_model_capacity_feeds_what_the_integration_feeds(tiny_model_file, tiny_dk1_model_file):
+    # rows with NaN capacity columns (the running month); DE-LU rows get tiny_model_file.capacity
+    # ({"cap_solar": 100.5, ...}); DK1 has no capacity columns of its own, its X_parent gets the
+    # parent's; no other column changes and the input is not modified
+    ...
+
 def test_window_rows_from_the_cutoff_to_the_last_complete_day():
     # anchors 08-31, 09-01, 09-01, 09-29 with targets 09-01, 09-02, 09-30, 10-01; cutoff 09-01, last day 09-30
     assert window_rows(ds, date(2026, 9, 1), date(2026, 9, 30)).tolist() == [False, True, True, False]
 
 @pytest.mark.parametrize(("hours", "expected"), [
-    (24 * 30 + 22, date(2026, 9, 30)),   # data to 2026-09-30 22:00 UTC = local midnight: 30th complete
-    (24 * 30 + 21, date(2026, 9, 29)),   # one hour short
+    (24 * 29 + 22, date(2026, 9, 30)),   # last hour 2026-09-30 21:00 UTC, ends at local midnight: 30th complete
+    (24 * 29 + 21, date(2026, 9, 29)),   # one hour short
 ])
 def test_last_complete_day_is_local(hours, expected): ...
     # RawData with prices Hourly(start=2026-09-01 00:00 UTC, values=ones(hours)) and one weather
@@ -141,7 +148,7 @@ def test_clearly_worse_is_revoked():
     assert v.revoke and v.days == 20 and v.mean > 1.0 and v.lower > 0
 
 @pytest.mark.parametrize(("d", "why"), [
-    (np.random.default_rng(1).normal(1.5, 10.0, 20), "lower bound"),   # noisy: lower <= 0
+    (np.array([12.0, -9.0] * 10), "lower bound"),                       # mean 1.5, lower bound -0.6
     (np.full(20, 0.8), "not more than 1.00"),                           # below the tolerance
     (np.full(13, 5.0), "fewer than 14 days"),
 ])
@@ -185,6 +192,8 @@ Run: `.venv/bin/python -m pytest tests/training/test_shadow.py tests/training/te
 - Modify: `training/manifest.py` docstring (revokes are now automatic too; the manual procedure stays valid)
 - Test: `tests/training/test_shadow.py`
 
+Test fixtures: `manifest_entry` reads `metrics["all"]` and `metrics["horizons"]["1"]`; the tiny models carry `{"mae_ct", "note"}`. Give the predecessor fixtures `METRICS` from `tests/training/test_manifest.py` (move it to `tests/training/conftest.py`, with test_ci's `_backfill`).
+
 **Interfaces:**
 - Consumes: Task 2's functions, `gate.predict_rows`, `ci.check_outputs`, `ci.MODELS_BASE_URL`, `manifest.manifest_entry`, `manifest.revoked_versions`, `dataset.load_raw`, `dataset.build_dataset`, `core.model.load_model`/`ModelMismatch`, `core.zones.zone_by_slug`.
 - Produces:
@@ -195,7 +204,7 @@ Run: `.venv/bin/python -m pytest tests/training/test_shadow.py tests/training/te
   - `choose(manifest: dict, asset_names: list[str], slug: str, previous: Path) -> tuple[ModelFile, ModelFile] | str` returns (active, predecessor) or the skip reason.
   - `run(argv: list[str]) -> int`. Its outputs in `--out`:
     - `revokes.json`: a list of `{"zone": slug, "revoked": version, "predecessor": version, "entry": <manifest_entry of the predecessor>}`. It is always written, possibly `[]`.
-    - `summary.md`: one line per zone, either the verdict or the skip reason.
+    - `summary.md`: one line per zone: the window (`2026-09-02 – 2026-09-30, 29 days`, last complete day of the raw data) and the verdict, or the skip reason (with the last complete day where it is known), so a frozen raw archive shows.
     - `issue-<slug>.md`: one per revoke.
 
   All three are written only after every zone has run without error.
@@ -210,7 +219,7 @@ Rules for `choose`. Use these exact skip-reason substrings; the tests match them
 Per zone in `run`:
 - `raw = load_raw(args.raw, zone)` and `last = last_complete_day(raw)`.
 - `ds = build_dataset(raw, active.train_cutoff, last - 1 day)`, then select `window_rows(ds, active.train_cutoff, last)`.
-- `daily_differences(predict_rows(active, rows), predict_rows(predecessor, rows))`, then `decide(d)`.
+- `daily_differences(predict_rows(active, with_model_capacity(rows, active)), predict_rows(predecessor, with_model_capacity(rows, predecessor)))`, then `decide(d)`.
 - If `last` is `None` or earlier than cutoff + 1 day, skip with `"fewer than 14 days"`.
 - On a revoke, build the entry from the predecessor's two files: run `ci.check_outputs(model_bytes, backfill_bytes, slug, version, today)` first, then `manifest_entry(..., MODELS_BASE_URL)`. A missing backfill raises `FileNotFoundError`.
 - `issue-<slug>.md` gives the zone, active vs. predecessor, the days compared (first–last), the mean daily difference and its lower bound (EUR/MWh and ct/kWh), and "the manifest now points at <predecessor>". The workflow appends the run link.
@@ -241,6 +250,7 @@ def test_a_clearly_worse_model_is_revoked_and_the_zone_points_back(synthetic_raw
     assert "de_lu-2026-08" in issue and "29 days" in issue      # 2026-09-02 .. 2026-09-30
     summary = (out / "summary.md").read_text()
     assert "dk1" in summary and "not more than 1.00" in summary  # composite scored, identical -> keep
+    assert "2026-09-02 – 2026-09-30, 29 days" in summary
     assert not (out / "issue-dk1.md").exists()
 
 def test_a_second_run_after_the_revoke_changes_nothing(...):
@@ -499,6 +509,6 @@ Expected: FAIL.
 No code. These steps need the owner's go-ahead for the PR and merge, as for #24.
 
 - [ ] **Step 1:** Push `shadow-check-design` and open a PR covering the spec, the plan and Tasks 1 to 6. Wait for CI to be green (`tests-training` runs the `@needs_raw` tests), then merge once the owner agrees.
-- [ ] **Step 2:** Dispatch `shadow.yml` by hand once (`gh workflow run shadow.yml --ref main`). Expected: the `check` job passes and its summary has one line per zone. Today (2026-12-14) the models from cutoff 2026-12-01 have about 12 complete days, so every zone says "fewer than 14 days" and `revoke` is skipped.
+- [ ] **Step 2:** Smoke test through the real path: on proxy.valerius.email (knock-py and ssh in the same Bash call) run `cd ~/spot-forecast/repo && git pull -q --ff-only && training/refresh_data.sh --shadow`. A hand dispatch of shadow.yml alone would score the archive of 3 December. Expected: the refresh uploads, `shadow.yml` starts, its `check` job passes, and the summary names for every zone a last complete day of the day before the run (e.g. 2026-12-13 for a run on the 14th) and "fewer than 14 days" (12 days since cutoff 2026-12-01); `revoke` is skipped. A last complete day around 2026-12-02 would mean the weekly fetch does not extend the month: stop and investigate.
 - [ ] **Step 3:** On proxy.valerius.email, run knock-py first and then ssh in the same Bash call. Add the weekly crontab line from Task 6 and check it with `crontab -l`.
 - [ ] **Step 4:** Update the memory file `training-data-host.md`: the weekly `--shadow` cron and what shadow.yml does.

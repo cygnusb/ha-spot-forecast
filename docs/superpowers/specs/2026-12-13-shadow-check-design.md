@@ -135,7 +135,10 @@ Per zone in the manifest:
 3. Build the dataset from the raw archive up to the last complete day (all series present;
    a lagging series shortens the window rather than failing), and select rows with issue
    day >= active cutoff and target day <= last complete day. Score both models on exactly
-   these rows with the gate's prediction code (composite blending included).
+   these rows with the gate's prediction code (composite blending included). Each model is
+   scored with the installed capacity it carries (`ModelFile.capacity`, its parent's for the
+   parent rows), as the integration runs it: the raw archive has no capacity for the running
+   month, Energy-Charts publishes it with a lag. *(Call made while planning.)*
 4. Decision rule (EUR/MWh, median only): per target day, the MAE of each model over that
    day's rows (all horizons); d = active − predecessor per day. Revoke if
    - at least 14 days, and
