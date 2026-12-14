@@ -12,6 +12,12 @@ predecessor: the newest older model of the zone in the release that is not revok
 with this code and has an earlier cutoff (``choose``). A zone is skipped if its model is
 revoked already or is not the newest of the zone in the release (revoked ones count), so a
 predecessor reinstated by a revoke is never judged in turn and revokes cannot cascade back.
+A model that does not fit this code (feature schema or list, ``ModelMismatch``) is skipped
+too. An inconsistent release is an error, not a skip: the release's assets do not list the
+manifest's model, its file is missing or holds another zone or version, or a model file is
+corrupt (``ModelCorrupt``), so a truncated download never lets an older model back in
+silently. The raw data of a zone is loaded only once it has a model and a predecessor to
+compare.
 
 Both models are scored on the same rows of the raw archive: issued on or after the active
 model's cutoff, for a target day up to the last complete day of the data, each with the
@@ -27,11 +33,13 @@ It writes to ``--out``:
   ``ci.check_outputs``); always written, ``[]`` if nothing is revoked. The workflow applies
   it to the current manifest.
 - ``summary.md``: per zone the days compared and the verdict, or why it was skipped, with
-  the last complete day of the raw data, so a raw archive that stopped growing shows.
+  the last complete day of the raw data for every zone that was compared (or skipped for
+  too few days), so a raw archive that stopped growing shows.
 - ``issue-<slug>.md``: the info issue body, one per revoke.
 
-They are written only after every zone has run: an error (bad manifest, missing file)
-raises, exits non-zero and writes nothing. Exit 0 whether or not anything was revoked.
+They are written only after every zone has run: an error (bad manifest, inconsistent
+release, missing or corrupt file) raises, exits non-zero and writes nothing. Exit 0 whether
+or not anything was revoked.
 """
 
 from __future__ import annotations
@@ -48,7 +56,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from core.features import CAPACITY_NAMES
-from core.model import ModelFile, ModelMismatch, load_model
+from core.model import ModelCorrupt, ModelFile, ModelMismatch, load_model
 from core.zones import zone_by_slug
 
 from .ci import MODELS_BASE_URL, check_outputs
@@ -194,8 +202,10 @@ def choose(
 ) -> tuple[ModelFile, ModelFile] | str:
     """``(active, predecessor)`` of zone ``slug``, or why the zone is skipped.
 
-    A missing active model file raises ``FileNotFoundError``; an active version the release
-    does not hold, or a file of another zone or version, ``ValueError``.
+    Errors: a missing active model file raises ``FileNotFoundError``; an active version the
+    release's assets do not list, or an active file of another zone or version,
+    ``ValueError``; a corrupt model file (active or predecessor candidate) ``ModelCorrupt``.
+    Only a genuine mismatch with this code (``ModelMismatch`` but not ``ModelCorrupt``) skips.
     """
     try:
         zone_by_slug(slug)
@@ -213,6 +223,8 @@ def choose(
     data = _model_path(previous, slug, active_version).read_bytes()
     try:
         active = load_model(data)
+    except ModelCorrupt:
+        raise
     except ModelMismatch as e:
         return f"active model cannot be loaded: {active_version}: {e}"
     if (active.zone, active.version) != (slug, active_version):
@@ -228,6 +240,8 @@ def choose(
             continue
         try:
             model = load_model(path.read_bytes())
+        except ModelCorrupt:
+            raise  # a truncated download must not let an older model back in
         except ModelMismatch as e:
             skipped.append(f"{version} cannot be loaded: {e}")
             continue
@@ -312,20 +326,14 @@ def run(argv: list[str]) -> int:
     lines: list[str] = []
     issues: dict[str, str] = {}
     for slug in manifest["zones"]:
-        raw, last, known = None, None, ""
-        try:
-            zone = zone_by_slug(slug)
-        except KeyError:
-            zone = None  # choose says so
-        if zone is not None:
-            raw = load_raw(args.raw, zone)
-            last = last_complete_day(raw)
-            known = f" (last complete day {last or 'none: a series has no data'})"
         chosen = choose(manifest, asset_names, slug, args.previous)
         if isinstance(chosen, str):
-            lines.append(f"- {slug}: skipped: {chosen}{known}")
+            lines.append(f"- {slug}: skipped: {chosen}")
             continue
         active, pred = chosen
+        raw = load_raw(args.raw, zone_by_slug(slug))  # only a zone to compare needs raw data
+        last = last_complete_day(raw)
+        known = f" (last complete day {last or 'none: a series has no data'})"
         if last is None or last < active.train_cutoff + timedelta(days=1):
             why = f"fewer than {MIN_DAYS} days: no complete target day after {active.train_cutoff}"
             lines.append(f"- {slug}: skipped: {why}{known}")

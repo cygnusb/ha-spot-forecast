@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("pandas")
 from core.features import CAPACITY_NAMES, FEATURE_NAMES, Hourly, feature_names
-from core.model import dump_model
+from core.model import ModelCorrupt, dump_model
 from core.zones import DE_LU, DK1
 from tests.training.conftest import METRICS, make_backfill
 from training import gate, shadow
@@ -406,3 +406,49 @@ def test_a_missing_file_is_an_error_and_writes_nothing(synthetic_raw_dir, tmp_pa
         _run(synthetic_raw_dir, prev, assets, out)
     assert not (out / "revokes.json").exists()
     assert not (out / "summary.md").exists()
+
+
+def _flipped(data: bytes) -> bytes:
+    """``data`` with one byte of the deflate stream changed (a damaged download)."""
+    i = len(data) // 2
+    return data[:i] + bytes([data[i] ^ 0xFF]) + data[i + 1 :]
+
+
+@pytest.mark.parametrize("which", ["active", "predecessor"])
+def test_choose_a_corrupt_file_is_an_error(which, tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    older = replace(pred, version="de_lu-2026-07", train_cutoff=date(2026, 7, 1))
+    files = {older.version: older, pred.version: pred, active.version: active}
+    prev, assets = _release(tmp_path, {"de_lu": active.version}, {"de_lu": files})
+    path = prev / "de_lu" / f"{(active if which == 'active' else pred).version}.json.gz"
+    path.write_bytes(_flipped(path.read_bytes()))  # never skipped for the older one
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    with pytest.raises(ModelCorrupt):
+        shadow.choose(manifest, names, "de_lu", prev)
+
+
+def test_a_corrupt_predecessor_is_an_error_and_writes_nothing(
+    synthetic_raw_dir, tmp_path, de_lu_models
+):
+    pred, worse = de_lu_models
+    prev, assets = _release(
+        tmp_path, {"de_lu": worse.version}, {"de_lu": {pred.version: pred, worse.version: worse}}
+    )
+    path = prev / "de_lu" / f"{pred.version}.json.gz"
+    path.write_bytes(_flipped(path.read_bytes()))
+    out = tmp_path / "out"
+    with pytest.raises(ModelCorrupt):
+        _run(synthetic_raw_dir, prev, assets, out)
+    assert not out.exists()
+
+
+def test_a_skipped_zone_needs_no_raw_data(synthetic_raw_dir, tmp_path, tiny_nl_model_file):
+    nl = replace(tiny_nl_model_file, version="nl-2026-09")  # the raw dir has no NL data
+    prev, assets = _release(
+        tmp_path, {"nl": nl.version}, {"nl": {nl.version: nl}}, revoked=[nl.version]
+    )
+    out = tmp_path / "out"
+    assert _run(synthetic_raw_dir, prev, assets, out) == 0
+    assert "nl-2026-09 is already revoked" in (out / "summary.md").read_text()
+    assert json.loads((out / "revokes.json").read_text()) == []
