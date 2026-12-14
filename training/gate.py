@@ -53,10 +53,15 @@ def previous_model_predictions(model: ModelFile, ds: Dataset, month_start: date)
     """The dataset's ``gate_rows`` of the month, predicted by ``model``.
 
     A composite model predicts the parent zone's rows (``Dataset.X_parent``) with its parent
-    model and blends, as the integration does. Out of sample only if ``model.train_cutoff``
-    <= ``month_start``; the caller checks that.
+    model and blends, as the integration does (``predict_rows``). Out of sample only if
+    ``model.train_cutoff`` <= ``month_start``; the caller checks that.
     """
-    rows = ds.subset(gate_rows(ds.anchor, ds.target_date, month_start))
+    return predict_rows(model, ds.subset(gate_rows(ds.anchor, ds.target_date, month_start)))
+
+
+def predict_rows(model: ModelFile, rows: Dataset) -> Predictions:
+    """``rows`` predicted by ``model``, a composite one blended with its parent's as the
+    integration does; the caller chooses the rows (and sees to the capacity columns)."""
 
     def predict(m: ModelFile, r: Dataset) -> list[np.ndarray]:
         # decode reads only scale and mean7, which the Dataset carries per row like FeatureMatrix
