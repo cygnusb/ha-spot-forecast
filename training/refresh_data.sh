@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Monthly raw-data refresh on the data host, then the training.
+# Raw-data refresh on the data host, then the training or the weekly shadow check.
 #
 # GitHub-hosted runners time out at Open-Meteo: on 2026-11-03 two Train runs failed in the
 # fetch while the same requests answered in under a second from elsewhere. So the Train
@@ -10,9 +10,11 @@
 #    breaks off resumes next time (the first run starts from the published archive);
 # 2. archive the openly licensed inputs (the same whitelist as before in train.yml) and
 #    upload them to the training-data release;
-# 3. start the Train workflow, which trains on that archive (unless --no-train).
+# 3. start the Train workflow, which trains on that archive (unless --no-train or --shadow);
+#    with --shadow, start the Shadow check workflow instead, unless a Train run is waiting
+#    (both share a concurrency group, and joining it would cancel the waiting run).
 #
-# A failure opens (or keeps) one GitHub issue and uploads nothing.
+# A failure opens (or keeps) one GitHub issue and uploads nothing; a good run closes it.
 #
 # Setup on the host, as a user without sudo:
 #   curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
@@ -24,9 +26,11 @@
 #     with Contents, Actions and Issues: read and write
 # Crontab (the host runs on Europe/Berlin; the 3rd: the month before is complete by then):
 #   17 3 3 * * cd ~/spot-forecast/repo && git pull -q --ff-only && training/refresh_data.sh >> ~/spot-forecast/refresh.log 2>&1
+#   47 3 * * 1 cd ~/spot-forecast/repo && git pull -q --ff-only && training/refresh_data.sh --shadow >> ~/spot-forecast/refresh.log 2>&1
+# On Monday the 3rd both lines fire: the lock skips that week's check.
 # The pull runs before this script starts: bash reads a script while running it.
 #
-# Usage: training/refresh_data.sh [--no-train]
+# Usage: training/refresh_data.sh [--no-train | --shadow]
 
 set -euo pipefail
 
@@ -39,10 +43,12 @@ export PATH="$HOME/.local/bin:$PATH"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
 train=true
+shadow=false
 case "${1:-}" in
   "") ;;
   --no-train) train=false ;;
-  *) echo "usage: $0 [--no-train]" >&2; exit 2 ;;
+  --shadow) train=false; shadow=true ;;
+  *) echo "usage: $0 [--no-train | --shadow]" >&2; exit 2 ;;
 esac
 
 mkdir -p "$BASE"
@@ -62,12 +68,19 @@ export GH_TOKEN
 log="$BASE/fetch.log"
 step=""
 
+title="Training data refresh failed"
+
+open_issue() {
+  # gh's own --jq: the host has no jq
+  gh issue list --state open --search "in:title \"$title\"" --json number,title \
+    --jq "[.[] | select(.title == \"$title\") | .number] | first // empty"
+}
+
 fail() {
-  local title="Training data refresh failed"
   local body="$BASE/issue.md"
   {
-    echo "The monthly raw-data refresh on $(hostname -f) failed in: $step."
-    echo "Nothing was uploaded and the Train workflow was not started. Rerun"
+    echo "The raw-data refresh on $(hostname -f) failed in: $step."
+    echo "Nothing was uploaded and no workflow was started. Rerun"
     echo "\`training/refresh_data.sh\` on the host once the cause is gone: the fetch resumes."
     echo
     echo '```'
@@ -75,9 +88,7 @@ fail() {
     echo '```'
   } > "$body"
   local open
-  # gh's own --jq: the host has no jq
-  open=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
-    --jq "[.[] | select(.title == \"$title\") | .number] | first // empty") || true
+  open=$(open_issue) || true
   if [ -n "$open" ]; then
     echo "issue #$open is still open: not opening another" >&2
   else
@@ -122,4 +133,23 @@ if [ "$train" = true ]; then
   step="starting the Train workflow"
   gh workflow run train.yml --ref main
   echo "$(date -Is) started the Train workflow"
+fi
+
+if [ "$shadow" = true ]; then
+  step="looking for a waiting Train run"
+  waiting=$(gh run list --workflow train.yml --json status \
+    --jq '[.[] | select(.status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested")] | length')
+  if [ "$waiting" -gt 0 ]; then
+    echo "$(date -Is) a Train run is waiting: not starting the shadow check this week"
+  else
+    step="starting the Shadow check workflow"
+    gh workflow run shadow.yml --ref main
+    echo "$(date -Is) started the Shadow check workflow"
+  fi
+fi
+
+# A good run: close the issue an earlier failure opened. Never trips the ERR trap.
+open=$(open_issue) || true
+if [ -n "$open" ]; then
+  gh issue close "$open" --comment "Fixed by the run of $(date -I) on $(hostname -f)." || true
 fi

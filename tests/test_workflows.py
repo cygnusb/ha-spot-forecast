@@ -636,3 +636,44 @@ def test_train_publish_merges_right_before_the_manifest_upload():
     assert len(calls) == 2
     first, second = (sum(len(x) + 1 for x in lines[:i]) for i in calls)
     assert first < assets and second > merge
+
+
+def test_refresh_script_starts_the_shadow_check_weekly():
+    script = REFRESH.read_text()
+    assert "--shadow) train=false; shadow=true ;;" in script.replace("  ", " ")
+    assert "usage: $0 [--no-train | --shadow]" in script
+    upload = script.index('gh release upload training-data "$BASE/raw.tar.gz" --clobber')
+    assert upload < script.index("gh workflow run shadow.yml --ref main")
+    assert "47 3 * * 1 " in script and "refresh_data.sh --shadow" in script
+    assert "17 3 3 * * " in script
+
+
+def test_refresh_script_does_not_cancel_a_waiting_train_run():
+    # shadow.yml shares the `train` concurrency group: joining it would cancel a pending Train
+    script = REFRESH.read_text()
+    upload = script.index('gh release upload training-data "$BASE/raw.tar.gz" --clobber')
+    check = script.index("gh run list --workflow train.yml")
+    shadow = script.index("gh workflow run shadow.yml --ref main")
+    assert upload < check < shadow
+    assert script.count("gh run list --workflow train.yml") == 1
+    assert 'if [ "$shadow" = true ]; then' in script[:check]
+    train = script.index("gh workflow run train.yml --ref main")
+    assert train < script.rindex('if [ "$shadow" = true ]; then', 0, check)  # Train: no check
+    for state in ("queued", "waiting", "pending", "requested"):
+        assert f'.status == "{state}"' in script[check : check + 400]
+    # a failing gh run list goes through the ERR trap: its step is set, and no `|| true`
+    before = script[:check].rstrip().splitlines()[-3:]
+    assert any(ln.strip().startswith("step=") for ln in before)
+    assert "|| true" not in script[check : script.index("fi", check)]
+    assert "a Train run is waiting: not starting the shadow check this week" in script
+
+
+def test_refresh_script_closes_its_issue_after_a_good_run():
+    script = REFRESH.read_text()
+    close = script.index("gh issue close")
+    assert close > script.index("gh workflow run shadow.yml")
+    assert close > script.index("gh workflow run train.yml")
+    assert "Fixed by the run of" in script
+    line = next(ln for ln in script.splitlines() if "gh issue close" in ln)
+    assert line.rstrip().endswith("|| true")
+    assert "Nothing was uploaded and no workflow was started." in script
