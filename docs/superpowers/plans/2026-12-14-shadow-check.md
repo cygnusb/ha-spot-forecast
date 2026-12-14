@@ -14,6 +14,7 @@
 
 - Decision rule (median only, EUR/MWh): revoke iff days >= `14` and mean(d) > `1.0` (`gate.TOLERANCE`) and the one-sided 95 % lower bound of mean(d) > `0`. d = active − predecessor MAE per target day.
 - Bootstrap: circular block bootstrap over days, block length `3`, `10_000` resamples, fixed seed `0`.
+- **Changed after the final review** (measured false-revoke rate about 20 % with the values above): days >= `21`, block length `7`, one-sided `99 %` lower bound > `1.0` (`TOLERANCE`). The task texts below keep the original numbers as they were executed; the code, spec and docs have the new ones.
 - Rows: issue day (anchor) >= the active model's `train_cutoff` and target day <= the last complete day of the raw data.
 - Exit code of `training.shadow`: 0 whether or not anything was revoked; non-zero on errors; on an error nothing is written.
 - Jobs that hold a writing token install nothing and check nothing out (gh, jq and sha256sum only). Every job has `timeout-minutes: 30`.
@@ -509,6 +510,6 @@ Expected: FAIL.
 No code. These steps need the owner's go-ahead for the PR and merge, as for #24.
 
 - [ ] **Step 1:** Push `shadow-check-design` and open a PR covering the spec, the plan and Tasks 1 to 6. Wait for CI to be green (`tests-training` runs the `@needs_raw` tests), then merge once the owner agrees.
-- [ ] **Step 2:** Smoke test through the real path: on proxy.valerius.email (knock-py and ssh in the same Bash call) run `cd ~/spot-forecast/repo && git pull -q --ff-only && training/refresh_data.sh --shadow`. A hand dispatch of shadow.yml alone would score the archive of 3 December. Expected: the refresh uploads, `shadow.yml` starts, its `check` job passes, and the summary names for every zone a last complete day of the day before the run (e.g. 2026-12-13 for a run on the 14th) and "fewer than 14 days" (12 days since cutoff 2026-12-01); `revoke` is skipped. A last complete day around 2026-12-02 would mean the weekly fetch does not extend the month: stop and investigate.
+- [ ] **Step 2:** Smoke test through the real path: on proxy.valerius.email (knock-py and ssh in the same Bash call) run `cd ~/spot-forecast/repo && git pull -q --ff-only && training/refresh_data.sh --shadow`. A hand dispatch of shadow.yml alone would score the archive of 3 December. Expected: the refresh uploads, `shadow.yml` starts, its `check` job passes, and the summary names for every zone a last complete day of the day before the run (e.g. 2026-12-13 for a run on the 14th) and a skip for "fewer than 21 days" (about two weeks since cutoff 2026-12-01); `revoke` is skipped. A last complete day around 2026-12-02 would mean the weekly fetch does not extend the month: stop and investigate.
 - [ ] **Step 3:** On proxy.valerius.email, run knock-py first and then ssh in the same Bash call. Add the weekly crontab line from Task 6 and check it with `crontab -l`.
 - [ ] **Step 4:** Update the memory file `training-data-host.md`: the weekly `--shadow` cron and what shadow.yml does.
