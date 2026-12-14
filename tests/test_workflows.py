@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shlex
+import shutil
+import subprocess
+import tempfile
 
 import pytest
 
@@ -47,6 +50,24 @@ def _commands(run: str, program: str) -> list[list[str]]:
         if words and words[0] == program:
             out.append(words)
     return out
+
+
+def _jq(program: str, data, **args) -> object:
+    """``data`` through the jq ``program``: a ``str`` keyword is an ``--arg``, any other value
+    a ``--slurpfile`` (so the program reads it as ``$name[0]``)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = ["jq", "-c"]
+        for name, value in args.items():
+            if isinstance(value, str):
+                cmd += ["--arg", name, value]
+            else:
+                path = Path(tmp) / f"{name}.json"
+                path.write_text(json.dumps(value))
+                cmd += ["--slurpfile", name, str(path)]
+        done = subprocess.run(
+            [*cmd, program], input=json.dumps(data), capture_output=True, text=True, check=True
+        )
+    return json.loads(done.stdout)
 
 
 def test_train_workflow_triggers_and_permissions():
@@ -93,7 +114,9 @@ def test_training_installs_the_hash_locked_requirements():
         assert "-r training/requirements.txt" not in (WORKFLOWS / wf).read_text(), wf
 
 
-@pytest.mark.parametrize("workflow", ["train.yml", "validate.yml", "release.yml", "pages.yml"])
+@pytest.mark.parametrize(
+    "workflow", ["train.yml", "validate.yml", "release.yml", "pages.yml", "shadow.yml"]
+)
 def test_every_job_has_a_timeout(workflow):
     for name, job in _load(workflow)["jobs"].items():
         expected = 360 if (workflow, name) == ("train.yml", "train") else 30
@@ -414,3 +437,160 @@ def test_pages_workflow_builds_site_then_strict_docs():
 def test_validate_workflow_checks_the_docs():
     steps = _steps(_load("validate.yml"), "docs")
     assert _index(steps, "tools/build_site.py _site") < _index(steps, "mkdocs build --strict")
+
+
+def test_shadow_workflow_triggers_permissions_and_concurrency():
+    wf = _load("shadow.yml")
+    # started by training/refresh_data.sh (or by hand), never on a schedule of its own
+    assert set(_on(wf)) == {"workflow_dispatch"}
+    assert wf["permissions"] == {"contents": "read"}
+    # never at the same time as a Train run: both write the manifest
+    assert wf["concurrency"] == {"group": "train", "cancel-in-progress": False}
+    assert wf["jobs"]["check"]["permissions"] == {"contents": "read"}
+    assert wf["jobs"]["revoke"]["permissions"] == {"contents": "write", "issues": "write"}
+    assert wf["jobs"]["revoke"]["needs"] == "check"
+    assert "environment" not in wf["jobs"]["revoke"]
+    assert wf["jobs"]["revoke"]["if"] == (
+        "needs.check.outputs.revokes != '' && needs.check.outputs.revokes != '0'"
+    )
+
+
+def test_shadow_revoke_job_runs_no_repository_code():
+    revoke = _load("shadow.yml")["jobs"]["revoke"]
+    uses = [s["uses"] for s in revoke["steps"] if "uses" in s]
+    assert uses and all(u.startswith("actions/download-artifact@") for u in uses)
+    for step in revoke["steps"]:
+        run = step.get("run", "")
+        for program in ("pip", "python", "python3", "uv", "npm"):
+            assert not _commands(run, program), (program, step.get("name"))
+        assert "checkout" not in step.get("uses", "")
+    # without a checkout, gh needs to be told the repository
+    assert revoke["env"]["GH_REPO"] == "${{ github.repository }}"
+    assert revoke["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+
+def test_shadow_check_runs_the_shadow_module_on_the_published_archive():
+    wf = _load("shadow.yml")
+    steps = _steps(wf, "check")
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+    _step(steps, "pip install --require-hashes -r training/requirements.lock")
+    restore = _step(steps, "releases/tags/training-data")
+    # no archive is an error: the check never fetches
+    assert restore["run"].count("exit 1") == 3 and "exit 0" not in restore["run"]
+    assert "gh release download training-data -p raw.tar.gz" in restore["run"]
+    previous = _step(steps, "releases/tags/models")
+    run = previous["run"]
+    assert "jq -r '.zones | keys[]'" in run and "manifest=false" in run
+    assert run.rstrip().endswith('echo "manifest=true" >> "$GITHUB_OUTPUT"')
+    assert 'echo "$sha  previous/$zone/$name" | sha256sum -c -' in run
+    assert ".[-2:]" in run and "revoked" in run  # two older ones, never a revoked one
+    assert ".backfill.json.gz" in run  # the predecessor's backfill goes into its entry
+    shadow = _step(steps, "python -m training.shadow")
+    assert shadow["id"] == "shadow"
+    assert shadow["if"] == f"steps.{previous['id']}.outputs.manifest == 'true'"
+    (cmd,) = _commands(shadow["run"], "python")
+    assert cmd == [
+        "python",
+        "-m",
+        "training.shadow",
+        "--raw",
+        "training/data/raw",
+        "--previous",
+        "previous",
+        "--assets",
+        "$RUNNER_TEMP/models.json",
+        "--out",
+        "out",
+    ]
+    assert 'cat out/summary.md >> "$GITHUB_STEP_SUMMARY"' in shadow["run"]
+    assert 'echo "revokes=$(jq length out/revokes.json)" >> "$GITHUB_OUTPUT"' in shadow["run"]
+    assert "env" not in shadow  # no token near the training code
+    outputs = wf["jobs"]["check"]["outputs"]
+    for name in ("revokes", "read"):
+        assert outputs[name] == f"${{{{ steps.shadow.outputs.{name} }}}}"
+    (upload,) = [s for s in steps if "upload-artifact" in s.get("uses", "")]
+    assert upload["with"] == {"name": "shadow", "path": "out/", "retention-days": 7}
+    assert upload["if"] == "steps.shadow.outputs.read == 'true'"
+    order = [
+        _index(steps, "releases/tags/training-data"),
+        _index(steps, "releases/tags/models"),
+        _index(steps, "python -m training.shadow"),
+        steps.index(upload),
+    ]
+    assert order == sorted(order)
+    # writes belong to the revoke job
+    text = "".join(s.get("run", "") for s in steps)
+    assert "gh release upload" not in text and "gh issue" not in text
+    (download,) = [s for s in _steps(wf, "revoke") if "download-artifact" in s.get("uses", "")]
+    assert download["with"] == {"name": "shadow", "path": "out"}
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+@pytest.mark.parametrize(
+    ("current_version", "repointed"), [("de_lu-2026-09", True), ("de_lu-2026-10", False)]
+)
+def test_shadow_apply_rewrites_only_what_it_judged(current_version, repointed):
+    apply = _step(_steps(_load("shadow.yml"), "revoke"), "$APPLY")["env"]["APPLY"]
+    current = {
+        "format": 1,
+        "updated": "x",
+        "revoked": ["nl-2026-10"],
+        "zones": {"de_lu": {"version": current_version}, "nl": {"version": "nl-2026-11"}},
+    }
+    ch = [
+        {
+            "zone": "de_lu",
+            "revoked": "de_lu-2026-09",
+            "predecessor": "de_lu-2026-08",
+            "entry": {"version": "de_lu-2026-08"},
+        }
+    ]
+    got = _jq(apply, current, ch=ch, now="T")
+    assert got["revoked"] == ["de_lu-2026-09", "nl-2026-10"]
+    assert got["zones"]["nl"] == {"version": "nl-2026-11"} and got["updated"] == "T"
+    assert got["zones"]["de_lu"]["version"] == ("de_lu-2026-08" if repointed else current_version)
+    assert _jq(apply, got, ch=ch, now="T") == got  # applying twice changes nothing
+    # a manifest without a revoked list yet
+    del current["revoked"]
+    assert _jq(apply, current, ch=ch, now="T")["revoked"] == ["de_lu-2026-09"]
+
+
+def test_shadow_apply_runs_on_the_current_manifest():
+    run = _step(_steps(_load("shadow.yml"), "revoke"), "$APPLY")["run"]
+    download = run.index('gh release download models -p manifest.json -D "$RUNNER_TEMP/current"')
+    assert (
+        download
+        < run.index("--slurpfile ch out/revokes.json")
+        < run.index("gh release upload models")
+    )
+
+
+def test_shadow_issue_is_opened_once_and_closed():
+    run = _step(_steps(_load("shadow.yml"), "revoke"), "revoked automatically")["run"]
+    assert 'title="Model $version revoked automatically"' in run
+    assert "--state all" in run and "select(.title == $t)" in run
+    assert run.index("--state all") < run.index("gh issue create")
+    assert run.index("gh issue create") < run.index("gh issue close")
+    assert "No action needed; installs switch back on their next daily check." in run
+    assert "actions/runs/$GITHUB_RUN_ID" in run
+    # a failing `gh issue list` must not read as "no issue yet"
+    assert "set -o pipefail" in run
+
+
+def test_shadow_verifies_the_predecessor_files_before_the_manifest():
+    steps = _steps(_load("shadow.yml"), "revoke")
+    runs = "\n".join(s.get("run", "") for s in steps)
+    upload = runs.index("gh release upload models")
+    assert runs.index("sha256sum -c") < upload and runs.index("stat -c %s") < upload
+    # the files the new entry names, checked without GitHub's digest
+    assert ".entry.model, .entry.backfill" in runs
+    uploads = [
+        c
+        for s in steps
+        for c in _commands(s.get("run", ""), "gh")
+        if c[:3] == ["gh", "release", "upload"]
+    ]
+    assert uploads == [
+        ["gh", "release", "upload", "models", "$RUNNER_TEMP/manifest.json", "--clobber"]
+    ]

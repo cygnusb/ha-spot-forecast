@@ -1,0 +1,223 @@
+name: Shadow check
+
+# Weekly shadow check (training/shadow.py). Scores every zone's published model against its
+# predecessor on the days since the model's cutoff, with the raw-data archive of the
+# training-data release. A model clearly worse than its predecessor is revoked: the `models`
+# release's manifest.json lists it as revoked and points the zone at the predecessor again, and
+# an info issue tells the owner (opened and closed at once: there is nothing to do). Installs
+# follow the manifest on their next daily check. Nothing revoked, nothing written.
+#
+# No schedule: GitHub disables a schedule after 60 days without activity in the repository, and
+# GitHub-hosted runners time out at Open-Meteo anyway. training/refresh_data.sh refreshes the
+# archive on a host of ours from cron every week, uploads it and starts this workflow. A run by
+# hand checks on the archive as it is. It shares the concurrency group with Train: both write
+# the manifest, so they never run at the same time.
+#
+# Two jobs, so the token that can write never meets third-party code: `check` installs the
+# hash-locked training dependencies and runs the check with a read-only token; `revoke`
+# installs nothing and checks nothing out, it only takes check's files (a workflow artifact)
+# to the release and the issues.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      read: ${{ steps.shadow.outputs.read }}
+      # the number of models to revoke
+      revokes: ${{ steps.shadow.outputs.revokes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Nothing is pushed; the token stays out of .git/config and away from the training code.
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: training/requirements.lock
+      # Every package pinned with its hashes (training/requirements.txt says how to update).
+      - run: pip install --require-hashes -r training/requirements.lock
+
+      - name: Restore the raw-data archive
+        # The only input: training/refresh_data.sh uploads it. Without it there is nothing to
+        # check with, and this job fetches nothing itself.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p training/data/raw
+          code=$(curl -sS -o "$RUNNER_TEMP/training-data.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/training-data")
+          case "$code" in
+            200) ;;
+            404) echo "::error::No training-data release: run training/refresh_data.sh first"; exit 1 ;;
+            *) echo "::error::GitHub answered HTTP $code for the training-data release"; exit 1 ;;
+          esac
+          if ! jq -e '.assets | any(.name == "raw.tar.gz")' "$RUNNER_TEMP/training-data.json" >/dev/null; then
+            echo "::error::The training-data release has no raw.tar.gz: run training/refresh_data.sh first"
+            exit 1
+          fi
+          gh release download training-data -p raw.tar.gz -D "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/raw.tar.gz" -C training/data
+
+      - name: Download the published manifest and models
+        id: previous
+        # No release or no manifest: nothing published, nothing to check. Per zone of the
+        # manifest, into previous/<zone>/: its model (checked against its SHA-256) and up to two
+        # older ones that are not revoked, the predecessor candidates, each with its backfill
+        # (the predecessor's manifest entry names it), checked against GitHub's own checksum
+        # where it has one. $RUNNER_TEMP/models.json, the release with all its assets, tells
+        # training.shadow which versions exist.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous
+          code=$(curl -sS -o "$RUNNER_TEMP/models.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/models")
+          case "$code" in
+            200) ;;
+            404) echo "::notice::No models release yet: nothing to check"; echo "manifest=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "::error::GitHub answered HTTP $code for the models release"; exit 1 ;;
+          esac
+          if ! jq -e '.assets | any(.name == "manifest.json")' "$RUNNER_TEMP/models.json" >/dev/null; then
+            echo "::notice::The models release has no manifest.json: nothing to check"
+            echo "manifest=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download models -p manifest.json -D previous
+          zones=$(jq -r '.zones | keys[]' previous/manifest.json)
+          for zone in $zones; do
+            mkdir -p "previous/$zone"
+            name=$(jq -er --arg z "$zone" '.zones[$z].model.name' previous/manifest.json)
+            sha=$(jq -er --arg z "$zone" '.zones[$z].model.sha256' previous/manifest.json)
+            gh release download models -p "$name" -D "previous/$zone"
+            echo "$sha  previous/$zone/$name" | sha256sum -c -
+            older=$(jq -r --arg z "$zone" --arg n "$name" --slurpfile m previous/manifest.json '
+              (.assets | map({(.name): (.digest // "")}) | add) as $digests
+              | [.assets[]
+                | select(.name | test("^" + $z + "-[0-9]{4}-[0-9]{2}\\.json\\.gz$"))
+                | select(.name < $n)
+                | select((.name | rtrimstr(".json.gz")) as $v
+                    | ($m[0].revoked // []) | index($v) | not)]
+              | sort_by(.name) | .[-2:][]
+              | .name, (.name | rtrimstr(".json.gz") + ".backfill.json.gz")
+              | "\(.) \($digests[.] // "")"' "$RUNNER_TEMP/models.json")
+            while read -r asset digest; do
+              [ -n "$asset" ] || continue
+              gh release download models -p "$asset" -D "previous/$zone"
+              # GitHub's own checksum of the asset, where it has one
+              if [ -n "$digest" ]; then echo "${digest#sha256:}  previous/$zone/$asset" | sha256sum -c -; fi
+            done <<< "$older"
+          done
+          echo "manifest=true" >> "$GITHUB_OUTPUT"
+
+      - name: Compare every zone's model with its predecessor
+        id: shadow
+        # An error (an inconsistent release, a missing or corrupt file) fails the run, which
+        # notifies the owner, and writes nothing: nothing is revoked.
+        if: steps.previous.outputs.manifest == 'true'
+        run: |
+          python -m training.shadow --raw training/data/raw --previous previous --assets "$RUNNER_TEMP/models.json" --out out
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "revokes=$(jq length out/revokes.json)" >> "$GITHUB_OUTPUT"
+          echo "read=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.shadow.outputs.read == 'true'
+        with:
+          name: shadow
+          path: out/
+          retention-days: 7
+
+  revoke:
+    # No checkout and no installs: only gh, jq and sha256sum from the runner image touch the
+    # files with a token that can write.
+    needs: check
+    if: needs.check.outputs.revokes != '' && needs.check.outputs.revokes != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: shadow
+          path: out
+
+      - name: Check the predecessors' files in the release
+        # The manifest may only point at files that are in the release as its entry describes
+        # them: downloaded again and checked against the entry's SHA-256 and size, not against
+        # GitHub's digest.
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/check"
+          jq -e 'all(.[]; .entry.version == .predecessor)' out/revokes.json >/dev/null
+          files=$(jq -er '.[] | .entry.model, .entry.backfill | "\(.name) \(.sha256) \(.size)"' out/revokes.json)
+          while read -r name sha size; do
+            gh release download models -p "$name" -D "$RUNNER_TEMP/check"
+            echo "$sha  $RUNNER_TEMP/check/$name" | sha256sum -c -
+            actual=$(stat -c %s "$RUNNER_TEMP/check/$name")
+            if [ "$actual" != "$size" ]; then
+              echo "::error::$name has $actual bytes in the release, its entry says $size"
+              exit 1
+            fi
+          done <<< "$files"
+
+      - name: Revoke in the current manifest
+        # Applied to the manifest as it is now, not as the check job read it, so nothing written
+        # in between is lost. A zone is pointed at the predecessor only if it still names the
+        # revoked model; the revoked list is a union. Applying it twice changes nothing.
+        env:
+          APPLY: |
+            reduce $ch[0][] as $c (.;
+              .revoked = (((.revoked // []) + [$c.revoked]) | unique)
+              | if .zones[$c.zone].version == $c.revoked then .zones[$c.zone] = $c.entry else . end)
+            | .updated = $now
+        run: |
+          mkdir -p "$RUNNER_TEMP/current"
+          gh release download models -p manifest.json -D "$RUNNER_TEMP/current"
+          jq --slurpfile ch out/revokes.json --arg now "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$APPLY" "$RUNNER_TEMP/current/manifest.json" > "$RUNNER_TEMP/manifest.json"
+          gh release upload models "$RUNNER_TEMP/manifest.json" --clobber
+
+      - name: Tell the owner
+        # One info issue per revoked model, opened and closed at once; never a second one for
+        # the same model, also when an earlier run's issue was closed.
+        run: |
+          set -o pipefail
+          changes=$(jq -er '.[] | "\(.zone) \(.revoked)"' out/revokes.json)
+          while read -r zone version; do
+            title="Model $version revoked automatically"
+            found=$(gh issue list --state all --search "in:title \"$title\"" --json number,title \
+              | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
+            if [ -n "$found" ]; then
+              echo "::notice::Issue #$found already tells of $version: not opening another"
+              continue
+            fi
+            {
+              echo
+              echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            } >> "out/issue-$zone.md"
+            url=$(gh issue create --title "$title" --body-file "out/issue-$zone.md")
+            gh issue close "${url##*/}" --comment "No action needed; installs switch back on their next daily check."
+          done <<< "$changes"
