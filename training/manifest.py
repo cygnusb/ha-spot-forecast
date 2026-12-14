@@ -6,11 +6,16 @@ used any more. Clients from this version on never download a revoked version, de
 they have it and fall back to the next usable model; release builds do not bundle it; the
 training gate does not compare against it. Older clients ignore the key.
 
-To revoke a model: download ``manifest.json`` from the ``models`` release, add the version to
-``"revoked"`` (create the list if it is missing), keep everything else as it is, and upload
-it again (``gh release upload models manifest.json --clobber``). The model's assets stay in
-the release: a published version is never replaced, and the next training publishes a new
-one. ``merge_manifest`` keeps the list on every later run.
+The weekly shadow check (``training.shadow``, workflow ``shadow.yml``) revokes a published
+model automatically when it does clearly worse than its predecessor: it adds the version to
+``"revoked"`` and points the zone back at the predecessor.
+
+To revoke a model by hand (still valid): download ``manifest.json`` from the ``models``
+release, add the version to ``"revoked"`` (create the list if it is missing), keep
+everything else as it is, and upload it again (``gh release upload models manifest.json
+--clobber``). The model's assets stay in the release: a published version is never
+replaced, and the next training publishes a new one. ``merge_manifest`` keeps the list on
+every later run.
 """
 
 from __future__ import annotations

@@ -8,13 +8,10 @@ import hashlib
 
 import pytest
 
+from tests.training.conftest import METRICS
 from training.manifest import manifest_entry, merge_manifest, revoked_versions
 
 BASE = "https://example.org/releases/download/models/"
-METRICS = {
-    "horizons": {str(h): {"mae": 17.0 + h, "skill": 0.5} for h in range(1, 7)},
-    "all": {"mae": 19.21, "skill": 0.45, "p90_exceedance": 0.12, "rows": 25920},
-}
 
 
 @pytest.fixture

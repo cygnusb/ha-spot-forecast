@@ -1,26 +1,61 @@
 """Weekly shadow check: the published model against its predecessor after its cutoff.
 
-Scoring core: which rows count, the last complete day, the daily MAE differences and the
-decision rule. Only the median forecast counts (EUR/MWh). The active model is revoked if
-it is clearly worse than its predecessor: at least ``MIN_DAYS`` days, a mean daily
-difference above ``gate.TOLERANCE`` and a one-sided 95 % lower bound of that mean above 0
-(circular block bootstrap over days, as neighbouring days are not independent).
+python -m training.shadow --raw DIR --previous DIR --assets FILE --out DIR [--today YYYY-MM-DD]
+
+``--previous`` holds the ``models`` release's ``manifest.json`` and, per zone,
+``<slug>/<version>.json.gz`` and ``<slug>/<version>.backfill.json.gz`` of the manifest's
+model and of the older ones downloaded; ``--assets`` is the release JSON of the GitHub API
+(``{"assets": [{"name": ...}, ...]}``), which says which versions exist.
+
+Per zone in the manifest, the active model (the manifest's) is compared with its
+predecessor: the newest older model of the zone in the release that is not revoked, loads
+with this code and has an earlier cutoff (``choose``). A zone is skipped if its model is
+revoked already or is not the newest of the zone in the release (revoked ones count), so a
+predecessor reinstated by a revoke is never judged in turn and revokes cannot cascade back.
+
+Both models are scored on the same rows of the raw archive: issued on or after the active
+model's cutoff, for a target day up to the last complete day of the data, each with the
+installed capacity it carries. Only the median forecast counts (EUR/MWh). The active model
+is revoked if it is clearly worse than its predecessor: at least ``MIN_DAYS`` days, a mean
+daily difference above ``gate.TOLERANCE`` and a one-sided 95 % lower bound of that mean
+above 0 (circular block bootstrap over days, as neighbouring days are not independent).
+
+It writes to ``--out``:
+
+- ``revokes.json``: a list of ``{"zone", "revoked", "predecessor", "entry"}``, ``entry``
+  being the predecessor's ``manifest_entry`` (built from its files, which pass
+  ``ci.check_outputs``); always written, ``[]`` if nothing is revoked. The workflow applies
+  it to the current manifest.
+- ``summary.md``: per zone the days compared and the verdict, or why it was skipped, with
+  the last complete day of the raw data, so a raw archive that stopped growing shows.
+- ``issue-<slug>.md``: the info issue body, one per revoke.
+
+They are written only after every zone has run: an error (bad manifest, missing file)
+raises, exits non-zero and writes nothing. Exit 0 whether or not anything was revoked.
 """
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+import json
+from pathlib import Path
+import re
+import sys
 from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from core.features import CAPACITY_NAMES
-from core.model import ModelFile
+from core.model import ModelFile, ModelMismatch, load_model
+from core.zones import zone_by_slug
 
-from .dataset import Dataset, RawData
-from .gate import TOLERANCE
-from .report import Predictions
+from .ci import MODELS_BASE_URL, check_outputs
+from .dataset import Dataset, RawData, build_dataset, load_raw
+from .gate import TOLERANCE, predict_rows
+from .manifest import FORMAT, manifest_entry, revoked_versions
+from .report import Predictions, _ct
 from .train import _last_valid_hour
 
 MIN_DAYS = 14
@@ -113,7 +148,7 @@ def bootstrap_lower_bound(
 class Verdict:
     days: int
     mean: float
-    lower: float  # nan if there are too few days to bootstrap
+    lower: float  # nan unless bootstrapped: too few days, or mean not above TOLERANCE
     revoke: bool
     reason: str
 
@@ -142,3 +177,190 @@ def decide(d: np.ndarray) -> Verdict:
         f"active worse by {mean:.2f} EUR/MWh a day on average over {n} days "
         f"({CONFIDENCE * 100:.0f} % lower bound {lower:.2f})",
     )  # fmt: skip
+
+
+def zone_versions(asset_names: list[str], slug: str) -> list[str]:
+    """The zone's model versions among the release's assets, oldest first."""
+    pattern = re.compile(rf"{re.escape(slug)}-\d{{4}}-\d{{2}}\.json\.gz")
+    return sorted(n.removesuffix(".json.gz") for n in asset_names if pattern.fullmatch(n))
+
+
+def _model_path(previous: Path, slug: str, version: str) -> Path:
+    return previous / slug / f"{version}.json.gz"
+
+
+def choose(
+    manifest: dict, asset_names: list[str], slug: str, previous: Path
+) -> tuple[ModelFile, ModelFile] | str:
+    """``(active, predecessor)`` of zone ``slug``, or why the zone is skipped.
+
+    A missing active model file raises ``FileNotFoundError``; an active version the release
+    does not hold, or a file of another zone or version, ``ValueError``.
+    """
+    try:
+        zone_by_slug(slug)
+    except KeyError:
+        return f"unknown zone {slug!r}"
+    active_version = manifest["zones"][slug]["version"]
+    revoked = set(revoked_versions(manifest))
+    if active_version in revoked:
+        return f"{active_version} is already revoked"
+    versions = zone_versions(asset_names, slug)
+    if active_version not in versions:
+        raise ValueError(f"the release has no model file of {active_version}")
+    if versions[-1] != active_version:
+        return f"{active_version} is not the newest model of the zone: {versions[-1]} is newer"
+    data = _model_path(previous, slug, active_version).read_bytes()
+    try:
+        active = load_model(data)
+    except ModelMismatch as e:
+        return f"active model cannot be loaded: {active_version}: {e}"
+    if (active.zone, active.version) != (slug, active_version):
+        raise ValueError(f"the file of {active_version} holds {active.zone} {active.version}")
+    skipped = []
+    for version in reversed(versions[:-1]):
+        path = _model_path(previous, slug, version)
+        if version in revoked:
+            skipped.append(f"{version} is revoked")
+            continue
+        if not path.exists():
+            skipped.append(f"{version} not downloaded")
+            continue
+        try:
+            model = load_model(path.read_bytes())
+        except ModelMismatch as e:
+            skipped.append(f"{version} cannot be loaded: {e}")
+            continue
+        if model.zone != slug:
+            skipped.append(f"{version} is for zone {model.zone}")
+        elif model.train_cutoff >= active.train_cutoff:
+            skipped.append(f"{version} is trained up to {model.train_cutoff}, not earlier")
+        else:
+            return active, model
+    why = "; ".join(skipped) or "no older model in the release"
+    return f"no comparable predecessor of {active_version} ({why})"
+
+
+def _window(days: np.ndarray) -> str:
+    if not len(days):
+        return "no days"
+    return f"{days[0]} \u2013 {days[-1]}, {len(days)} days"
+
+
+def _eur_ct(v: float) -> str:
+    return f"{v:.2f} EUR/MWh ({_ct(v)} ct/kWh)"
+
+
+def _issue(slug: str, active: ModelFile, pred: ModelFile, days: np.ndarray, v: Verdict) -> str:
+    return (
+        f"The weekly shadow check revoked model {active.version} of zone {slug}: on the days "
+        f"after its training cutoff it did clearly worse than its predecessor {pred.version}.\n"
+        "\n"
+        f"- Zone: {slug}\n"
+        f"- Active (revoked): {active.version}, trained up to {active.train_cutoff}\n"
+        f"- Predecessor: {pred.version}, trained up to {pred.train_cutoff}\n"
+        f"- Days compared (target days, every horizon): {_window(days)}\n"
+        f"- Mean daily difference of the median forecast's MAE (active minus predecessor): "
+        f"{_eur_ct(v.mean)}\n"
+        f"- Its one-sided {CONFIDENCE * 100:.0f} % lower bound: {_eur_ct(v.lower)}\n"
+        "\n"
+        f"The rule: at least {MIN_DAYS} days, a mean daily difference above {TOLERANCE:.2f} "
+        f"EUR/MWh and a lower bound above 0. {active.version} is revoked and "
+        f"the manifest now points at {pred.version}.\n"
+    )
+
+
+def _score(raw: RawData, last: date, active: ModelFile, pred: ModelFile) -> tuple:
+    """``(days, verdict)`` of ``active`` against ``pred`` on the rows from the active
+    model's cutoff to ``last``."""
+    cutoff = active.train_cutoff
+    ds = build_dataset(raw, cutoff, last - timedelta(days=1))
+    mask = window_rows(ds, cutoff, last)
+    if not mask.any():
+        return np.array([], dtype=object), decide(np.array([]))
+    rows = ds.subset(mask)
+    days, d = daily_differences(
+        predict_rows(active, with_model_capacity(rows, active)),
+        predict_rows(pred, with_model_capacity(rows, pred)),
+    )
+    return days, decide(d)
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="python -m training.shadow", description=__doc__)
+    ap.add_argument("--raw", type=Path, required=True, help="raw-data directory (fetch output)")
+    ap.add_argument(
+        "--previous", type=Path, required=True, help="manifest.json and the downloaded models"
+    )
+    ap.add_argument("--assets", type=Path, required=True, help="the models release JSON")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument(
+        "--today", type=date.fromisoformat, default=None, help="for tests (default: UTC today)"
+    )
+    return ap.parse_args(argv)
+
+
+def run(argv: list[str]) -> int:
+    """Exit code 0 whether or not anything was revoked; an error raises."""
+    args = _parse(argv)
+    today = args.today or datetime.now(UTC).date()
+    manifest = json.loads((args.previous / "manifest.json").read_text())
+    if manifest.get("format") != FORMAT:
+        raise ValueError(f"unsupported manifest format {manifest.get('format')!r}")
+    asset_names = [a["name"] for a in json.loads(args.assets.read_text())["assets"]]
+    revokes: list[dict] = []
+    lines: list[str] = []
+    issues: dict[str, str] = {}
+    for slug in manifest["zones"]:
+        raw, last, known = None, None, ""
+        try:
+            zone = zone_by_slug(slug)
+        except KeyError:
+            zone = None  # choose says so
+        if zone is not None:
+            raw = load_raw(args.raw, zone)
+            last = last_complete_day(raw)
+            known = f" (last complete day {last or 'none: a series has no data'})"
+        chosen = choose(manifest, asset_names, slug, args.previous)
+        if isinstance(chosen, str):
+            lines.append(f"- {slug}: skipped: {chosen}{known}")
+            continue
+        active, pred = chosen
+        if last is None or last < active.train_cutoff + timedelta(days=1):
+            why = f"fewer than {MIN_DAYS} days: no complete target day after {active.train_cutoff}"
+            lines.append(f"- {slug}: skipped: {why}{known}")
+            continue
+        days, verdict = _score(raw, last, active, pred)
+        head = f"- {slug}: {active.version} vs {pred.version}, {_window(days)}{known}"
+        lines.append(f"{head}: {'REVOKE' if verdict.revoke else 'keep'}: {verdict.reason}")
+        if not verdict.revoke:
+            continue
+        model_bytes = _model_path(args.previous, slug, pred.version).read_bytes()
+        backfill = args.previous / slug / f"{pred.version}.backfill.json.gz"
+        backfill_bytes = backfill.read_bytes()
+        checked = check_outputs(model_bytes, backfill_bytes, slug, pred.version, today)
+        entry = manifest_entry(model_bytes, backfill_bytes, checked, MODELS_BASE_URL)
+        revokes.append(
+            {"zone": slug, "revoked": active.version, "predecessor": pred.version, "entry": entry}
+        )
+        issues[slug] = _issue(slug, active, pred, days, verdict)
+
+    out: Path = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    for stale in out.glob("issue-*.md"):
+        stale.unlink()
+    (out / "revokes.json").write_text(json.dumps(revokes, indent=2) + "\n")
+    summary = "# Shadow check\n\n" + "\n".join(lines) + "\n"
+    (out / "summary.md").write_text(summary)
+    for slug, body in issues.items():
+        (out / f"issue-{slug}.md").write_text(body)
+    print(summary, end="")
+    return 0
+
+
+def main() -> None:
+    sys.exit(run(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    main()

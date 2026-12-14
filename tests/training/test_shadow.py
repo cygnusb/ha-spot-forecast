@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+import hashlib
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 pytest.importorskip("pandas")
 from core.features import CAPACITY_NAMES, FEATURE_NAMES, Hourly, feature_names
+from core.model import dump_model
 from core.zones import DE_LU, DK1
-from training import gate
+from tests.training.conftest import METRICS, make_backfill
+from training import gate, shadow
 from training.dataset import Dataset, RawData
 from training.report import Predictions
 from training.shadow import (
@@ -187,3 +193,216 @@ def test_bootstrap_is_reproducible_and_blocks_widen_it():
     d = np.repeat(np.random.default_rng(2).normal(1, 3, 10), 3)  # runs of 3 equal days
     assert bootstrap_lower_bound(d) == bootstrap_lower_bound(d)
     assert bootstrap_lower_bound(d, block=3) < bootstrap_lower_bound(d, block=1)
+
+
+PRED_CUTOFF, ACTIVE_CUTOFF = date(2026, 8, 1), date(2026, 9, 1)
+
+
+def _release(
+    tmp_path: Path,
+    manifest_zones: dict[str, str],
+    files: dict[str, dict[str, object]],
+    revoked=(),
+    extra_assets=(),
+) -> tuple[Path, Path]:
+    """previous/ with manifest.json and the given {slug: {version: ModelFile}} (each with a
+    backfill), and assets.json listing them (and ``extra_assets``)."""
+    prev = tmp_path / "previous"
+    names = list(extra_assets)
+    for slug, by_version in files.items():
+        (prev / slug).mkdir(parents=True, exist_ok=True)
+        for version, model in by_version.items():
+            (prev / slug / f"{version}.json.gz").write_bytes(dump_model(model))
+            (prev / slug / f"{version}.backfill.json.gz").write_bytes(make_backfill(version))
+            names += [f"{version}.json.gz", f"{version}.backfill.json.gz"]
+    prev.mkdir(exist_ok=True)
+    zones = {slug: {"version": v} for slug, v in manifest_zones.items()}
+    manifest = {"format": 1, "updated": "2026-10-01T00:00:00+00:00", "zones": zones}
+    if revoked:
+        manifest["revoked"] = list(revoked)
+    (prev / "manifest.json").write_text(json.dumps(manifest))
+    assets = tmp_path / "assets.json"
+    assets.write_text(json.dumps({"assets": [{"name": n} for n in names]}))
+    return prev, assets
+
+
+def _run(raw: Path, prev: Path, assets: Path, out: Path) -> int:
+    return shadow.run(
+        ["--raw", str(raw), "--previous", str(prev), "--assets", str(assets), "--out", str(out),
+         "--today", "2026-10-05"]
+    )  # fmt: skip
+
+
+@pytest.fixture
+def de_lu_models(tiny_model_file):
+    """The predecessor and a clearly worse active model of DE-LU."""
+    pred = replace(
+        tiny_model_file, version="de_lu-2026-08", train_cutoff=PRED_CUTOFF, metrics=METRICS
+    )
+    worse = replace(
+        pred,
+        version="de_lu-2026-09",
+        train_cutoff=ACTIVE_CUTOFF,
+        # decode is y * scale + mean7, scale 0.5 on the synthetic data: 50 EUR/MWh higher
+        median=replace(pred.median, baseline=pred.median.baseline + 100.0),
+    )
+    return pred, worse
+
+
+@pytest.fixture
+def dk1_models(tiny_dk1_model_file):
+    """The predecessor and an identical active model of DK1 (composite)."""
+    pred = replace(
+        tiny_dk1_model_file, version="dk1-2026-08", train_cutoff=PRED_CUTOFF, metrics=METRICS
+    )
+    return pred, replace(pred, version="dk1-2026-09", train_cutoff=ACTIVE_CUTOFF)
+
+
+def test_a_clearly_worse_model_is_revoked_and_the_zone_points_back(
+    synthetic_raw_dir, tmp_path, de_lu_models, dk1_models
+):
+    (pred, worse), (dk_pred, dk_same) = de_lu_models, dk1_models
+    prev, assets = _release(
+        tmp_path,
+        {"de_lu": "de_lu-2026-09", "dk1": "dk1-2026-09"},
+        {
+            "de_lu": {pred.version: pred, worse.version: worse},
+            "dk1": {dk_pred.version: dk_pred, dk_same.version: dk_same},
+        },
+    )
+    out = tmp_path / "out"
+    assert _run(synthetic_raw_dir, prev, assets, out) == 0
+    (rev,) = json.loads((out / "revokes.json").read_text())
+    assert (rev["zone"], rev["revoked"], rev["predecessor"]) == (
+        "de_lu", "de_lu-2026-09", "de_lu-2026-08",
+    )  # fmt: skip
+    assert rev["entry"]["version"] == "de_lu-2026-08"
+    pred_bytes = (prev / "de_lu" / "de_lu-2026-08.json.gz").read_bytes()
+    assert rev["entry"]["model"]["sha256"] == hashlib.sha256(pred_bytes).hexdigest()
+    assert rev["entry"]["model"]["url"].endswith("/models/de_lu-2026-08.json.gz")
+    assert rev["entry"]["backfill"]["name"] == "de_lu-2026-08.backfill.json.gz"
+    issue = (out / "issue-de_lu.md").read_text()
+    assert "de_lu-2026-08" in issue and "29 days" in issue  # 2026-09-02 .. 2026-09-30
+    assert "the manifest now points at de_lu-2026-08" in issue
+    summary = (out / "summary.md").read_text()
+    assert "dk1" in summary and "not more than 1.00" in summary  # composite scored, identical
+    assert "2026-09-02 \u2013 2026-09-30, 29 days" in summary
+    assert not (out / "issue-dk1.md").exists()
+
+
+def test_a_second_run_after_the_revoke_changes_nothing(
+    synthetic_raw_dir, tmp_path, de_lu_models, dk1_models
+):
+    (pred, worse), (dk_pred, dk_same) = de_lu_models, dk1_models
+    prev, assets = _release(
+        tmp_path,
+        {"de_lu": "de_lu-2026-08", "dk1": "dk1-2026-09"},
+        {
+            "de_lu": {pred.version: pred, worse.version: worse},
+            "dk1": {dk_pred.version: dk_pred, dk_same.version: dk_same},
+        },
+        revoked=["de_lu-2026-09"],
+    )
+    out = tmp_path / "out"
+    assert _run(synthetic_raw_dir, prev, assets, out) == 0
+    assert json.loads((out / "revokes.json").read_text()) == []
+    assert "not the newest model of the zone" in (out / "summary.md").read_text()
+    assert not list(out.glob("issue-*.md"))
+
+
+def test_zone_versions_are_the_zones_model_files_in_order():
+    names = [
+        "de_lu-2026-10.json.gz", "de_lu-2026-09.backfill.json.gz", "dk1-2026-11.json.gz",
+        "manifest.json", "de_lu-2026-09.json.gz", "xde_lu-2026-12.json.gz",
+    ]  # fmt: skip
+    assert shadow.zone_versions(names, "de_lu") == ["de_lu-2026-09", "de_lu-2026-10"]
+    assert shadow.zone_versions(names, "nl") == []
+
+
+@pytest.mark.parametrize(
+    ("case", "why"),
+    [
+        ("revoked", "already revoked"),
+        ("newer asset", "not the newest model of the zone"),
+        ("no predecessor", "no comparable predecessor"),
+        ("predecessor revoked, older one used", None),
+        ("predecessor not downloaded, older one used", None),
+        ("predecessor other schema", "no comparable predecessor"),
+        ("predecessor not older", "no comparable predecessor"),
+        ("active other schema", "active model cannot be loaded"),
+        ("unknown zone", "unknown zone"),
+    ],
+)
+def test_choose(case, why, tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    older = replace(pred, version="de_lu-2026-07", train_cutoff=date(2026, 7, 1))
+    files = {pred.version: pred, active.version: active}
+    revoked, extra, slug = [], [], "de_lu"
+    if case == "revoked":
+        revoked = [active.version]
+    elif case == "newer asset":
+        extra = ["de_lu-2026-10.json.gz"]
+    elif case == "no predecessor":
+        files = {active.version: active}
+    elif case == "predecessor revoked, older one used":
+        files[older.version] = older
+        revoked = [pred.version]
+    elif case == "predecessor not downloaded, older one used":
+        files = {older.version: older, active.version: active}
+        extra = [f"{pred.version}.json.gz"]
+    elif case == "predecessor other schema":
+        files[pred.version] = replace(pred, feature_schema=pred.feature_schema + 1)
+    elif case == "predecessor not older":
+        files[pred.version] = replace(pred, train_cutoff=ACTIVE_CUTOFF)
+    elif case == "active other schema":
+        files[active.version] = replace(active, feature_schema=active.feature_schema + 1)
+    elif case == "unknown zone":
+        slug = "xx"
+    prev, assets = _release(
+        tmp_path, {slug: active.version}, {"de_lu": files}, revoked=revoked, extra_assets=extra
+    )
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    got = shadow.choose(manifest, names, slug, prev)
+    if why is None:
+        assert isinstance(got, tuple)
+        assert (got[0].version, got[1].version) == (active.version, older.version)
+    else:
+        assert isinstance(got, str) and why in got
+
+
+def test_choose_needs_the_active_file(tmp_path, de_lu_models):
+    pred, active = de_lu_models
+    prev, assets = _release(
+        tmp_path, {"de_lu": active.version}, {"de_lu": {pred.version: pred}},
+        extra_assets=[f"{active.version}.json.gz"],
+    )  # fmt: skip
+    manifest = json.loads((prev / "manifest.json").read_text())
+    names = [a["name"] for a in json.loads(assets.read_text())["assets"]]
+    with pytest.raises(FileNotFoundError):
+        shadow.choose(manifest, names, "de_lu", prev)
+
+
+def test_too_few_days_are_skipped(synthetic_raw_dir, tmp_path, de_lu_models):
+    pred, worse = de_lu_models
+    worse = replace(worse, train_cutoff=date(2026, 9, 20))  # 10 target days to 2026-09-30
+    prev, assets = _release(
+        tmp_path, {"de_lu": worse.version}, {"de_lu": {pred.version: pred, worse.version: worse}}
+    )
+    out = tmp_path / "out"
+    assert _run(synthetic_raw_dir, prev, assets, out) == 0
+    assert "fewer than 14 days" in (out / "summary.md").read_text()
+    assert json.loads((out / "revokes.json").read_text()) == []
+
+
+def test_a_missing_file_is_an_error_and_writes_nothing(synthetic_raw_dir, tmp_path, de_lu_models):
+    pred, worse = de_lu_models
+    prev, assets = _release(
+        tmp_path, {"de_lu": worse.version}, {"de_lu": {pred.version: pred, worse.version: worse}}
+    )
+    (prev / "de_lu" / f"{pred.version}.backfill.json.gz").unlink()  # needed for the revoke
+    out = tmp_path / "out"
+    with pytest.raises(FileNotFoundError):
+        _run(synthetic_raw_dir, prev, assets, out)
+    assert not (out / "revokes.json").exists()
+    assert not (out / "summary.md").exists()

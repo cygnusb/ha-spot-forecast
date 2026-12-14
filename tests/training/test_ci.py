@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("pandas")
 pytest.importorskip("sklearn")
 from core.model import dump_model
+from tests.training.conftest import make_backfill
 from training import ci, train
 from training.dataset import RawData
 from training.gate import GateResult
@@ -334,15 +335,9 @@ def test_ci_compares_with_the_best_previous_model(run_ci, trained, tiny_model_fi
     assert aug_m["mae"] < sept_m["mae"]
 
 
-def _backfill(version: str = "de_lu-2026-11", rows: list | None = None) -> bytes:
-    rows = [["2026-10-31T23:00:00+00:00", 1, 80.0, 90.0, 70.0]] if rows is None else rows
-    doc = {"format": 1, "model_version": version, "rows": rows}
-    return gzip.compress(json.dumps(doc).encode(), mtime=0)
-
-
 def test_check_outputs_loads_the_files_as_the_integration(tiny_model_file):
     model = ci.check_outputs(
-        dump_model(tiny_model_file), _backfill(), "de_lu", "de_lu-2026-11", date(2026, 11, 3)
+        dump_model(tiny_model_file), make_backfill(), "de_lu", "de_lu-2026-11", date(2026, 11, 3)
     )
     assert model.version == "de_lu-2026-11"
 
@@ -368,7 +363,7 @@ def _flipped(data: bytes) -> bytes:
     ],
 )
 def test_check_outputs_rejects(tiny_model_file, tiny_nl_model_file, case, why):
-    model, backfill, today = tiny_model_file, _backfill(), date(2026, 11, 3)
+    model, backfill, today = tiny_model_file, make_backfill(), date(2026, 11, 3)
     if case == "other zone":
         model = replace(tiny_nl_model_file, version="de_lu-2026-11")
     elif case == "other version":
@@ -382,9 +377,9 @@ def test_check_outputs_rejects(tiny_model_file, tiny_nl_model_file, case, why):
     elif case == "backfill format":
         backfill = gzip.compress(json.dumps({"format": 2, "rows": []}).encode())
     elif case == "backfill empty":
-        backfill = _backfill(rows=[])
+        backfill = make_backfill(rows=[])
     elif case == "backfill version":
-        backfill = _backfill(version="de_lu-2026-10")
+        backfill = make_backfill(version="de_lu-2026-10")
     data = b"not a model" if case == "model corrupt" else dump_model(model)
     with pytest.raises(ValueError, match=why):
         ci.check_outputs(data, backfill, "de_lu", "de_lu-2026-11", today)
@@ -392,7 +387,7 @@ def test_check_outputs_rejects(tiny_model_file, tiny_nl_model_file, case, why):
 
 def test_check_outputs_allows_a_cutoff_up_to_7_days_ahead(tiny_model_file):
     ci.check_outputs(
-        dump_model(tiny_model_file), _backfill(), "de_lu", "de_lu-2026-11", date(2026, 10, 25)
+        dump_model(tiny_model_file), make_backfill(), "de_lu", "de_lu-2026-11", date(2026, 10, 25)
     )
 
 
