@@ -54,6 +54,7 @@ right after setup and without access to GitHub.
 | Peak price threshold | the model's, 21.2 ct/kWh | 0–100 ct/kWh | Wholesale price at or above which an hour counts as a price peak, for the [peak-risk sensor](entities.md#peak-risk). |
 | Backfill window (days) | 60 | 0–180 | How many past days of forecasts are reconstructed on first start, so the look-back card and the calibration have history. 0 turns the backfill off. |
 | Update models automatically | on | | Check for a newer model for the zone after setup and once a day between 03:00 and 06:00, and download it if it passes its checks. Off stops further downloads; a model downloaded before stays in use (see [model updates](model.md#model-updates)). |
+| Fallback price sensor | none | a sensor | Another integration's day-ahead prices for the zone, read when Energy-Charts has none (see [when a source fails](#when-a-source-fails)). Not for DK1 and DK2, which also need DE-LU's prices. |
 
 The default peak threshold is the 97th percentile of hourly prices in the
 model's last training year. As long as you leave it at that value, it follows
@@ -121,10 +122,25 @@ A failed request keeps the last forecast. `stale: true` on the price sensor
 and its `issued_at` show that it is old. A failed run is tried again 20 minutes
 later; each further failure in a row doubles the wait, up to 3 hours, and a
 regular run that comes sooner always happens. Only the first failure of an
-outage is logged as a warning, the retries at debug level, and the first
-success after it at info level. After 36 hours without a successful
+outage is logged as a warning (again after a restart), the retries at debug
+level, and the first success after it at info level. After 36 hours without a successful
 run the forecast part is dropped and only the known prices remain, so an old
 forecast never looks like a fresh one.
+
+With a **fallback price sensor** in the options, an Energy-Charts outage does not
+stop the forecast. When the request fails, or has no prices for today or
+tomorrow, the missing prices come from that sensor; prices Energy-Charts has are
+never replaced. The days before come from the prices the integration has stored,
+so it needs one successful run first. The sensor must
+
+* have the attributes `raw_today` and `raw_tomorrow` (lists of `start`, `end`,
+  `value`, as the custom Nordpool integration has) or `prices` (a list of
+  `start`, `price`), each `start` with a UTC offset, and hold known prices only,
+  no forecast;
+* be in EUR per kWh, MWh or Wh, or in cents;
+* show the **bare exchange price**, without VAT, fees or markups. This cannot be
+  checked: a sensor with VAT would distort the forecast, and the
+  [statistics](entities.md#long-term-statistics) of past days are not rewritten.
 
 ## Troubleshooting
 
