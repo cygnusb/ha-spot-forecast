@@ -105,6 +105,7 @@ def test_every_config_field_has_label(language):
             "peak_threshold",
             "backfill_days",
             "auto_update",
+            "fallback_price_sensor",
         },
     }
     doc = _load(language)

@@ -10,6 +10,8 @@ CONF_BACKFILL_DAYS = "backfill_days"
 CONF_AUTO_UPDATE = "auto_update"
 CONF_SURCHARGE = "surcharge"  # EUR/kWh of grid fees and taxes, for the total price
 CONF_VAT = "vat"  # percent, charged on the exchange part of the total price
+# another integration's day-ahead price sensor, read when Energy-Charts has no prices
+CONF_FALLBACK_PRICE_SENSOR = "fallback_price_sensor"
 
 DEFAULT_BACKFILL_DAYS = 60
 MAX_BACKFILL_DAYS = 180

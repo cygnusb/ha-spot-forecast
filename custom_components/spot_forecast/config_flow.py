@@ -1,4 +1,5 @@
-"""Config flow (choose the zone) and options flow (total price, threshold, backfill, updates)."""
+"""Config flow (choose the zone) and options flow (total price, threshold, backfill,
+updates, fallback price sensor)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -26,6 +29,7 @@ import voluptuous as vol
 from .const import (
     CONF_AUTO_UPDATE,
     CONF_BACKFILL_DAYS,
+    CONF_FALLBACK_PRICE_SENSOR,
     CONF_PEAK_THRESHOLD,
     CONF_SURCHARGE,
     CONF_VAT,
@@ -88,7 +92,8 @@ class SpotForecastConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class SpotForecastOptionsFlow(OptionsFlow):
-    """Surcharge and VAT, peak threshold, backfill window and automatic model updates."""
+    """Surcharge and VAT, peak threshold, backfill window, automatic model updates and the
+    fallback price sensor."""
 
     def __init__(self, entry: ConfigEntry) -> None:
         # Own reference: OptionsFlow.config_entry is read-only from HA 2024.12 on.
@@ -109,9 +114,19 @@ class SpotForecastOptionsFlow(OptionsFlow):
             # the model's own value is not stored: it then follows a newer (downloaded) model
             if threshold != self._model_peak_threshold():
                 options[CONF_PEAK_THRESHOLD] = threshold
+            if sensor := user_input.get(CONF_FALLBACK_PRICE_SENSOR):
+                options[CONF_FALLBACK_PRICE_SENSOR] = sensor
             return self.async_create_entry(data=options)
 
         options = self._entry.options
+        zone = ZONES.get(self._entry.data.get(CONF_ZONE, ""))
+        fallback: dict[vol.Marker, Any] = {}
+        if zone is None or not zone.price_inputs:  # DK1 and DK2 also need DE-LU's prices
+            # suggested, not a default: a default would come back when the field is cleared
+            suggested = {"suggested_value": options.get(CONF_FALLBACK_PRICE_SENSOR)}
+            fallback[vol.Optional(CONF_FALLBACK_PRICE_SENSOR, description=suggested)] = (
+                EntitySelector(EntitySelectorConfig(domain="sensor"))
+            )
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -164,6 +179,7 @@ class SpotForecastOptionsFlow(OptionsFlow):
                         CONF_AUTO_UPDATE,
                         default=options.get(CONF_AUTO_UPDATE, DEFAULT_AUTO_UPDATE),
                     ): BooleanSelector(),
+                    **fallback,
                 }
             ),
         )

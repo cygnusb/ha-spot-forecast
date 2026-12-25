@@ -43,6 +43,7 @@ month on GitHub and only evaluated on your device, with numpy.
 
 1. **Known prices.** The last 40 days of the zone's day-ahead prices from
    Energy-Charts, in one request (DK1 and DK2: also DE-LU's, in a second one).
+   Optionally another integration's price sensor steps in when it has none.
 2. **Weather forecast.** ECMWF IFS (0.25°) from Open-Meteo for the zone's own
    points and its neighbours' (DE-LU: 10 points in Germany and 12 in neighbouring
    countries; NL: 7 in and off the Netherlands and 7 around it; DK1 and DK2: 4–5 in

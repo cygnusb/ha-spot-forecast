@@ -10,12 +10,14 @@ import logging
 import math
 from typing import Any
 
+from aiohttp import ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import CALLBACK_TYPE, Event, HassJob, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HassJob, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_time_change
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -23,6 +25,7 @@ from . import long_term_statistics
 from .backfill import BackfillResult, run_backfill
 from .const import (
     CONF_BACKFILL_DAYS,
+    CONF_FALLBACK_PRICE_SENSOR,
     CONF_PEAK_THRESHOLD,
     CONF_SURCHARGE,
     CONF_VAT,
@@ -34,7 +37,13 @@ from .const import (
 )
 from .core.features import HORIZONS, Hourly, InsufficientHistory
 from .core.forecast import Slot, run_forecast
-from .core.ingest import MarketSlot, hourly_prices
+from .core.ingest import (
+    MarketSlot,
+    fill_gaps,
+    hourly_prices,
+    hourly_since,
+    parse_price_sensor,
+)
 from .core.ledger import CALIBRATION_DAYS, PRICE, Ledger, Run, statistic_id
 from .core.model import ModelFile
 from .core.output import prices_attribute
@@ -137,7 +146,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._market: list[MarketSlot] = []
         self._last_success: datetime | None = None
         self._last_attempt_failed = False  # the most recent run attempt failed
-        self._failures = 0  # failed run attempts in a row: retry backoff and log level
+        self._failures = 0  # failed run attempts in a row: retry backoff
+        self._failure_logged = False  # this setup logged the outage: its retries log at debug
+        self._fallback_use = ""  # what the fallback sensor was last used for, logged once
+        self._fallback_problem = ""  # why it was last ignored, logged once
         self._p90_off = dict(model.p90_offsets)
         self._p10_off = dict(model.p10_offsets)
         self._accuracy: dict = {}
@@ -170,6 +182,14 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         """VAT in percent, charged on the exchange part of the total price; without the
         option the zone's default."""
         return float(self.config_entry.options.get(CONF_VAT, self.zone.default_vat))
+
+    @property
+    def fallback_price_sensor(self) -> str | None:
+        """The sensor read when Energy-Charts has no prices. None for a zone that also needs
+        another zone's prices (DK1, DK2): one sensor cannot stand in for both."""
+        if self.zone.price_inputs:
+            return None
+        return self.config_entry.options.get(CONF_FALLBACK_PRICE_SENSOR) or None
 
     async def async_apply_options(self, options: Mapping[str, Any]) -> None:
         """Take over options that only change what is shown, without a reload.
@@ -296,8 +316,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         except Exception as err:
             if not self._market and _latest_live_run(ledger) is None:
                 raise UpdateFailed(f"no forecast yet and nothing stored: {err}") from err
-            # only the first failure in a row is a warning; the retries log at debug level
-            first = not self._failures
+            # only the first failure in a row is a warning; the retries log at debug level. A
+            # restart clears Home Assistant's log, so an outage it interrupts is logged again.
+            first = not self._failure_logged
+            self._failure_logged = True
             if isinstance(err, (SourceError, InsufficientHistory)):
                 log = _LOGGER.warning if first else _LOGGER.debug
                 log("Forecast run failed, keeping the last forecast: %s", err)
@@ -326,6 +348,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         if ok and self._failures:
             _LOGGER.info("Forecast run succeeded after %d failed attempts", self._failures)
         self._failures = 0 if ok else self._failures + 1
+        if ok:
+            self._failure_logged = False
         self._last_attempt_failed = not ok
 
     def _settle(
@@ -449,14 +473,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         today = self._today(now)
         session = async_get_clientsession(self.hass)
         run_blocking = self.hass.async_add_executor_job
-        market = await fetch_prices(
-            session,
-            self.zone.code,
-            today - timedelta(days=PRICE_HISTORY_DAYS),
-            today + timedelta(days=1),
-            run_blocking=run_blocking,
+        market, from_sensor = await self._async_market(session, now)
+        prices, self._market, anchor = await run_blocking(
+            self._take_prices, ledger, market, now, from_sensor
         )
-        prices, self._market, anchor = await run_blocking(self._take_prices, ledger, market, now)
         extra_prices = await fetch_price_inputs(
             session,
             self.zone,
@@ -484,21 +504,90 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         except InsufficientHistory:
             raise
         except Exception:  # noqa: BLE001 - a bug in core: keep the last forecast, show the prices
-            log = _LOGGER.error if not self._failures else _LOGGER.debug
+            log = _LOGGER.error if not self._failure_logged else _LOGGER.debug
+            self._failure_logged = True
             log("Forecast for %s failed, keeping the last forecast", anchor, exc_info=True)
             return False
         ledger.add_run(Run(anchor, now, self.model.version, tuple(slots), False))
         return True
 
+    async def _async_market(
+        self, session: ClientSession, now: datetime
+    ) -> tuple[list[MarketSlot], bool]:
+        """The market slots of Energy-Charts, and whether the fallback sensor added some.
+
+        The sensor only fills what Energy-Charts lacks of today and tomorrow. When the
+        request fails it fills the slots known from before, and without any price from the
+        sensor the error is raised.
+        """
+        today = self._today(now)
+        try:
+            market = await fetch_prices(
+                session,
+                self.zone.code,
+                today - timedelta(days=PRICE_HISTORY_DAYS),
+                today + timedelta(days=1),
+                run_blocking=self.hass.async_add_executor_job,
+            )
+        except SourceError as err:
+            extra = self._fallback_slots(now, needed=True)
+            if not extra:
+                raise
+            self._log_fallback_use("outage", logging.WARNING, f"Energy-Charts failed ({err})")
+            return fill_gaps(self._market, extra), True
+        filled = fill_gaps(market, self._fallback_slots(now, needed=False))
+        if len(filled) == len(market):
+            if self._fallback_use == "outage":
+                _LOGGER.info("Energy-Charts has prices again")
+            self._fallback_use = ""
+            return market, False
+        self._log_fallback_use("gap", logging.INFO, "Energy-Charts lacks prices")
+        return filled, True
+
+    def _fallback_slots(self, now: datetime, needed: bool) -> list[MarketSlot]:
+        """Today's and tomorrow's slots of the fallback price sensor; empty without one.
+
+        A sensor that cannot be used is a warning, once per reason; one without prices only
+        if they are ``needed``: it may not be up yet, or tomorrow's are not published.
+        """
+        entity_id = self.fallback_price_sensor
+        if entity_id is None:
+            return []
+        state = self.hass.states.get(entity_id)
+        slots: list[MarketSlot] = []
+        problem = ""
+        try:
+            slots = [] if state is None else parse_price_sensor(state.attributes)
+        except ValueError as err:
+            problem = str(err)
+        first = self._midnight(self._today(now))
+        end = self._midnight(self._today(now) + timedelta(days=2))
+        slots = [s for s in slots if first <= s.start < end]
+        if not slots and not problem and needed:
+            problem = "not found" if state is None else "it has no prices for today or tomorrow"
+        if problem and problem != self._fallback_problem:
+            _LOGGER.warning("Cannot use the fallback price sensor %s: %s", entity_id, problem)
+        self._fallback_problem = problem
+        return slots
+
+    def _log_fallback_use(self, use: str, level: int, reason: str) -> None:
+        if use != self._fallback_use:
+            _LOGGER.log(level, "%s: using the prices of %s", reason, self.fallback_price_sensor)
+        self._fallback_use = use
+
     def _take_prices(
-        self, ledger: Ledger, market: list[MarketSlot], now: datetime
+        self, ledger: Ledger, market: list[MarketSlot], now: datetime, from_sensor: bool
     ) -> tuple[Hourly, list[MarketSlot], date]:
         """Record the hourly prices in ``ledger`` (blocking).
 
-        Returns them, the market slots kept for display and the anchor they allow.
+        Returns them, the market slots kept for display and the anchor they allow. With
+        prices ``from_sensor``, which has no history, the days before are the ledger's.
         """
         prices = hourly_prices(market)
         ledger.record_actual(prices)
+        if from_sensor:
+            history = self._midnight(self._today(now) - timedelta(days=PRICE_HISTORY_DAYS))
+            prices = hourly_since(ledger.actual, history)
         keep_from = self._midnight(self._today(now) - timedelta(days=MARKET_KEEP_DAYS))
         kept = [m for m in market if m.start >= keep_from]
         return prices, kept, choose_anchor(now, market, self.tz)
@@ -557,7 +646,22 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
             EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
         )
         self.config_entry.async_on_unload(self._async_on_unload)
+        if (
+            self._last_attempt_failed
+            and self.fallback_price_sensor is not None
+            and self.hass.state is not CoreState.running
+        ):
+            # at startup the sensor's integration may not have been set up yet
+            self.config_entry.async_on_unload(async_at_started(self.hass, self._on_started))
         self._maybe_start_backfill()
+
+    @callback
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        """Home Assistant is up: try the failed first run again, now with the fallback sensor."""
+        if self._started and self._last_attempt_failed:
+            if self._unsub_run is not None:
+                self._unsub_run()
+            self._on_run_due(dt_util.utcnow())
 
     @callback
     def _maybe_start_backfill(self) -> None:

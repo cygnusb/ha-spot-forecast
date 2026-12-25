@@ -18,6 +18,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.spot_forecast.const import (
     CONF_AUTO_UPDATE,
     CONF_BACKFILL_DAYS,
+    CONF_FALLBACK_PRICE_SENSOR,
     CONF_PEAK_THRESHOLD,
     CONF_SURCHARGE,
     CONF_VAT,
@@ -232,6 +233,36 @@ async def test_options_flow_threshold_at_the_model_default_follows_the_model(
     assert entry.options == {CONF_BACKFILL_DAYS: 60, CONF_AUTO_UPDATE: True, CONF_VAT: 19.0}
     assert entry.runtime_data.coordinator.peak_threshold == default
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_sets_and_clears_the_fallback_sensor(
+    hass_with_recorder: HomeAssistant, recorded_sources: None
+) -> None:
+    hass = hass_with_recorder
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    base = {CONF_BACKFILL_DAYS: 60, CONF_AUTO_UPDATE: True}
+
+    for sensor in ("sensor.nordpool", None):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        fields = base if sensor is None else {**base, CONF_FALLBACK_PRICE_SENSOR: sensor}
+        await hass.config_entries.options.async_configure(result["flow_id"], fields)
+        await hass.async_block_till_done()
+        assert entry.options.get(CONF_FALLBACK_PRICE_SENSOR) == sensor
+        assert entry.runtime_data.coordinator.fallback_price_sensor == sensor
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_offers_no_fallback_sensor_for_dk(
+    hass_with_recorder: HomeAssistant,
+) -> None:
+    hass = hass_with_recorder
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="DK1", data={CONF_ZONE: "DK1"})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert CONF_FALLBACK_PRICE_SENSOR not in result["data_schema"].schema
 
 
 async def test_options_flow_falls_back_without_runtime_data(
