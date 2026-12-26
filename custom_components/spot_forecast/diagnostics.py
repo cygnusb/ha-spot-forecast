@@ -49,6 +49,7 @@ async def async_get_config_entry_diagnostics(
         },
         "last_success": None if data.last_success is None else data.last_success.isoformat(),
         "stale": data.stale,
+        "last_error": coordinator.last_error,
         "anchor": data.anchor.isoformat(),
         "issued_at": None if data.issued_at is None else data.issued_at.isoformat(),
         "ledger": {

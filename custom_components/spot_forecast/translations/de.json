@@ -103,6 +103,10 @@
     "model_future": {
       "title": "Spot-Forecast-Modell ist in die Zukunft datiert",
       "description": "Das Prognosemodell {version} gibt an, mit Daten bis {cutoff} trainiert worden zu sein, also mehr als {max_ahead} Tage nach heute. Prüfe Datum und Uhrzeit des Home-Assistant-Hosts. Stimmen sie, ist die Modelldatei fehlerhaft: Aktualisiere die Integration Spot Forecast."
+    },
+    "forecast_stale": {
+      "title": "Spot Forecast {zone}: keine neue Prognose",
+      "description": "Seit {since} war kein Prognoselauf mehr erfolgreich. Der letzte Fehler war:\n\n`{error}`\n\nDie letzte Prognose bleibt bis zu 36 Stunden nach dem letzten erfolgreichen Lauf stehen, danach bleiben nur die bekannten Preise. Fehlgeschlagene Läufe werden automatisch wiederholt, spätestens alle 3 Stunden, und dieser Hinweis verschwindet nach dem nächsten erfolgreichen. Ist eine Datenquelle ausgefallen, hilft nur Abwarten. Um es sofort erneut zu versuchen, lade die Integration neu."
     }
   }
 }

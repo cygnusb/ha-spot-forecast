@@ -1,17 +1,20 @@
-"""The ``model_outdated`` repairs issue and the config-entry diagnostics."""
+"""The repairs issues (``model_outdated``, ``forecast_stale``) and the config-entry diagnostics."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import json
 
-from conftest import SetUp
+from conftest import EC_URL, T10, SetUp, Sources, advance
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
 import pytest
 
 import custom_components.spot_forecast as integration
+from custom_components.spot_forecast import coordinator as coordinator_module
 from custom_components.spot_forecast.const import CONF_AUTO_UPDATE, CONF_BACKFILL_DAYS, DOMAIN
 from custom_components.spot_forecast.diagnostics import async_get_config_entry_diagnostics
 from custom_components.spot_forecast.model_loader import load_bundled
@@ -86,6 +89,102 @@ async def test_no_model_outdated_issue_for_a_current_model(
     entry = await set_up()
     issue_id = f"model_outdated_{entry.entry_id}"
     assert ir.async_get(hass_with_recorder).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_forecast_stale_issue_while_runs_keep_failing(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Raised once runs have failed for over 7 h, with the error; cleared by a good run."""
+    hass = hass_with_recorder
+    entry = await set_up()  # a good run at 10:00
+    issue_id = f"forecast_stale_{entry.entry_id}"
+    registry = ir.async_get(hass)
+    sources.serve(prices_status=503)
+    for hours in (0.25, 6):  # a short outage is not worth a notice
+        await advance(hass, freezer, T10 + timedelta(hours=hours))
+        assert entry.runtime_data.coordinator.data.stale
+        assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+    await advance(hass, freezer, T10 + timedelta(hours=9))
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.translation_key == "forecast_stale"
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert not issue.is_fixable
+    placeholders = issue.translation_placeholders
+    assert placeholders["zone"] == "DE-LU"
+    assert placeholders["since"] == dt_util.as_local(T10).strftime("%Y-%m-%d %H:%M")
+    assert EC_URL in placeholders["error"] and "smard.de" in placeholders["error"]
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_error"] == placeholders["error"]
+
+    sources.serve()
+    await advance(hass, freezer, T10 + timedelta(hours=13))
+    assert not entry.runtime_data.coordinator.data.stale
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    assert (await async_get_config_entry_diagnostics(hass, entry))["last_error"] is None
+
+
+async def test_forecast_stale_issue_is_back_after_a_restart_and_gone_after_unload(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    hass = hass_with_recorder
+    entry = await set_up()
+    issue_id = f"forecast_stale_{entry.entry_id}"
+    registry = ir.async_get(hass)
+    sources.serve(weather_status=500)
+    freezer.move_to(T10 + timedelta(hours=8))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert "open-meteo" in issue.translation_placeholders["error"]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_forecast_stale_issue_without_any_good_run(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A new entry with prices but no weather: counted from its first failed run."""
+    hass = hass_with_recorder
+    sources.serve(weather_status=500)
+    entry = await set_up()
+    issue_id = f"forecast_stale_{entry.entry_id}"
+    registry = ir.async_get(hass)
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    await advance(hass, freezer, T10 + timedelta(hours=8))
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+
+
+async def test_forecast_stale_issue_for_a_bug_in_the_forecast(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: object) -> None:
+        raise RuntimeError("boom")
+
+    entry = await set_up()
+    monkeypatch.setattr(coordinator_module, "run_forecast", broken)
+    await advance(hass_with_recorder, freezer, T10 + timedelta(hours=8))
+    issue = ir.async_get(hass_with_recorder).async_get_issue(
+        DOMAIN, f"forecast_stale_{entry.entry_id}"
+    )
+    assert issue is not None
+    assert issue.translation_placeholders["error"] == "RuntimeError: boom"
 
 
 async def test_diagnostics_contains_model_and_ledger(

@@ -38,9 +38,14 @@ from .core.ingest import MarketSlot, hourly_prices
 from .core.ledger import CALIBRATION_DAYS, PRICE, Ledger, Run, statistic_id
 from .core.model import ModelFile
 from .core.output import prices_attribute
-from .core.schedule import choose_anchor, is_expired, is_stale, next_run
+from .core.schedule import STALE_AFTER, choose_anchor, is_expired, is_stale, next_run
 from .core.zones import ZONES, Zone
-from .issues import async_check_model_age, async_delete_model_issue
+from .issues import (
+    async_check_model_age,
+    async_create_stale_issue,
+    async_delete_model_issue,
+    async_delete_stale_issue,
+)
 from .sources.http import SourceError
 from .sources.open_meteo import check_hydro_history, fetch_forecast, fetch_hydro_history
 from .sources.prices import fetch_price_inputs, fetch_prices
@@ -138,6 +143,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._last_success: datetime | None = None
         self._last_attempt_failed = False  # the most recent run attempt failed
         self._failures = 0  # failed run attempts in a row: retry backoff
+        self._failing_since: datetime | None = None  # this setup's first failure in a row
+        self.last_error: str | None = None  # why the last run attempt failed
         self._failure_logged = False  # this setup logged the outage: its retries log at debug
         self._p90_off = dict(model.p90_offsets)
         self._p10_off = dict(model.p10_offsets)
@@ -240,6 +247,7 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         """Rebuild the last state from the Store before the first run."""
         entry_id = self.config_entry.entry_id
         self.config_entry.async_on_unload(lambda: async_delete_model_issue(self.hass, entry_id))
+        self.config_entry.async_on_unload(lambda: async_delete_stale_issue(self.hass, entry_id))
         stored = await self._store.async_load()
         self._ledger = await self._async_reconciled(stored.ledger)
         self._market = list(stored.market)
@@ -301,6 +309,7 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
             # restart clears Home Assistant's log, so an outage it interrupts is logged again.
             first = not self._failure_logged
             self._failure_logged = True
+            self.last_error = _reason(err)
             if isinstance(err, (SourceError, InsufficientHistory)):
                 log = _LOGGER.warning if first else _LOGGER.debug
                 log("Forecast run failed, keeping the last forecast: %s", err)
@@ -313,25 +322,38 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
             settled = await self.hass.async_add_executor_job(
                 self._settle, ledger, now, self.peak_threshold, not self._backfill_running
             )
-        except Exception:  # a bug: keep the published ledger and what is shown
+        except Exception as err:  # a bug: keep the published ledger and what is shown
             _LOGGER.exception("Updating the forecast ledger failed, keeping the last data")
-            self._record_attempt(ok=False)
+            self.last_error = _reason(err)
+            self._record_attempt(ok=False, now=now)
             return self._build(now)
         if ran:
             self._last_success = now
             self._ran = True
-        self._record_attempt(ok=ran)
+        self._record_attempt(ok=ran, now=now)
         self._adopt(settled)
         return self._build(now)
 
-    def _record_attempt(self, ok: bool) -> None:
-        """Note how a run attempt ended: failures in a row back off the retry."""
+    @callback
+    def _record_attempt(self, ok: bool, now: datetime) -> None:
+        """Note how a run attempt ended: failures in a row back off the retry, and raise a
+        repairs issue once no run has succeeded for longer than ``STALE_AFTER``."""
         if ok and self._failures:
             _LOGGER.info("Forecast run succeeded after %d failed attempts", self._failures)
         self._failures = 0 if ok else self._failures + 1
+        self._last_attempt_failed = not ok
+        entry_id = self.config_entry.entry_id
         if ok:
             self._failure_logged = False
-        self._last_attempt_failed = not ok
+            self._failing_since = self.last_error = None
+            async_delete_stale_issue(self.hass, entry_id)
+            return
+        self._failing_since = self._failing_since or now
+        since = self._last_success or self._failing_since
+        if now - since > STALE_AFTER and not self._closed:
+            async_create_stale_issue(
+                self.hass, entry_id, self.zone.code, since, self.last_error or "unknown"
+            )
 
     def _settle(
         self, ledger: Ledger, now: datetime, peak_threshold: float, prune: bool
@@ -488,7 +510,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
             )
         except InsufficientHistory:
             raise
-        except Exception:  # noqa: BLE001 - a bug in core: keep the last forecast, show the prices
+        except Exception as err:  # noqa: BLE001 - a bug in core: keep the last forecast, show the prices
+            self.last_error = _reason(err)
             log = _LOGGER.error if not self._failure_logged else _LOGGER.debug
             self._failure_logged = True
             log("Forecast for %s failed, keeping the last forecast", anchor, exc_info=True)
@@ -668,7 +691,15 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         except TimeoutError:
             pass
         self._closed = True
+        async_delete_stale_issue(self.hass, self.config_entry.entry_id)
         await self._store.async_flush()
+
+
+def _reason(err: Exception) -> str:
+    """``err`` for the user: the message of an expected error, else with its type."""
+    if isinstance(err, (SourceError, InsufficientHistory)):
+        return str(err)
+    return f"{type(err).__name__}: {err}"
 
 
 def _comparable(run: Run) -> tuple:
