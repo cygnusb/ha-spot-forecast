@@ -1,8 +1,8 @@
-"""Prices from SMARD while Energy-Charts fails (issue #26)."""
+"""Prices from SMARD while Energy-Charts fails (issue #26) or lacks some of them."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from conftest import BERLIN, EC_URL, SMARD_URL, T10, advance
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -50,6 +50,46 @@ async def test_smard_is_not_asked_while_energy_charts_answers(hass, sources) -> 
     sources.serve(smard=True)
     assert await _fetch(hass, prices.fetch_prices)
     assert sources.release_calls(SMARD_URL) == 0
+
+
+async def test_smard_fills_what_energy_charts_lacks(hass, sources) -> None:
+    sources.serve(smard=True)
+    expected = await _fetch(hass, prices.fetch_prices)
+    gap = (datetime(2026, 10, 14, 6, tzinfo=BERLIN), datetime(2026, 10, 14, 9, tzinfo=BERLIN))
+    sources.serve(smard=True, prices_without=gap)
+    assert len(await _fetch(hass, energy_charts.fetch_prices)) == len(expected) - 12
+    assert await _fetch(hass, prices.fetch_prices) == expected
+    assert sources.release_calls(SMARD_URL) == 2  # the index and the week of the gap
+
+
+async def test_a_gap_stays_when_smard_fails_too(hass, sources) -> None:
+    gap = (datetime(2026, 10, 14, 6, tzinfo=BERLIN), datetime(2026, 10, 14, 9, tzinfo=BERLIN))
+    sources.serve(prices_without=gap)
+    slots = await _fetch(hass, prices.fetch_prices)
+    assert len(slots) == 41 * 96 - 12
+    assert sources.release_calls(SMARD_URL) > 0
+
+
+@pytest.mark.parametrize(
+    ("at", "until", "asked"),
+    [
+        (time(13, 45), time(0), False),  # nothing for tomorrow yet: normal
+        (time(14, 0), time(0), True),  # overdue
+        (time(13, 5), time(12), True),  # only a part of tomorrow
+    ],
+)
+async def test_when_tomorrow_counts_as_missing(hass, sources, freezer, at, until, asked) -> None:
+    tomorrow = END + timedelta(days=1)
+    freezer.move_to(datetime.combine(END, at, BERLIN))
+    sources.serve(
+        "energy_charts_price_tomorrow.json",
+        smard=True,
+        prices_until={"DE-LU": datetime.combine(tomorrow, until, BERLIN)},
+    )
+    slots = await _fetch(hass, prices.fetch_prices, end=tomorrow)
+    assert (sources.release_calls(SMARD_URL) > 0) is asked
+    complete = slots[-1].end == datetime(2026, 10, 24, tzinfo=BERLIN)
+    assert complete is asked
 
 
 async def test_both_sources_failing_names_both(hass, sources) -> None:

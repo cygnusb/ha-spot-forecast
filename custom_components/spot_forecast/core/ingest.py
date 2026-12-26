@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 
 import numpy as np
 
@@ -35,17 +36,48 @@ class MarketSlot:
 def parse_energy_charts(doc: Mapping) -> list[MarketSlot]:
     """Slots of an Energy-Charts ``price`` document; slots without a price are skipped.
 
-    Each slot ends where the next one starts; the last keeps the length of the one before.
+    Each slot ends where the next one starts, but is no longer than the step before it or an
+    hour: a longer step is a gap. The last keeps the length of the one before.
     """
     stamps = [datetime.fromtimestamp(s, UTC) for s in doc["unix_seconds"]]
-    ends = stamps[1:]
-    if stamps:
-        ends.append(stamps[-1] + (stamps[-1] - stamps[-2] if len(stamps) > 1 else _HOUR))
+    steps = [min(b - a, _HOUR) for a, b in pairwise(stamps)]
+    before = [_HOUR, *steps]
+    lengths = [min(pair) for pair in zip(before, [*steps, _HOUR], strict=True)][: len(stamps)]
     return [
-        MarketSlot(start, end, float(price))
-        for start, end, price in zip(stamps, ends, doc["price"], strict=True)
+        MarketSlot(start, start + length, float(price))
+        for start, length, price in zip(stamps, lengths, doc["price"], strict=True)
         if price is not None
     ]
+
+
+def missing_spans(
+    slots: Sequence[MarketSlot], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """The spans of ``start`` … ``end`` that no slot covers, in order."""
+    out = []
+    cursor = start
+    for slot in sorted(slots, key=lambda s: s.start):
+        if slot.start >= end:
+            break
+        if slot.start > cursor:
+            out.append((cursor, slot.start))
+        cursor = max(cursor, slot.end)
+    if cursor < end:
+        out.append((cursor, end))
+    return out
+
+
+def fill_gaps(market: Sequence[MarketSlot], extra: Sequence[MarketSlot]) -> list[MarketSlot]:
+    """``market`` plus the slots of ``extra`` that overlap none of its slots, by start."""
+    known = sorted(market, key=lambda s: s.start)
+    out = list(known)
+    i = 0
+    for slot in sorted(extra, key=lambda s: s.start):
+        while i < len(known) and known[i].end <= slot.start:
+            i += 1
+        if i == len(known) or known[i].start >= slot.end:
+            out.append(slot)
+    return sorted(out, key=lambda s: s.start)
 
 
 def _hourly_from(items: Sequence[tuple[datetime, float]]) -> Hourly:
