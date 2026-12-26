@@ -103,6 +103,10 @@
     "model_future": {
       "title": "Spot Forecast model is dated in the future",
       "description": "The forecast model {version} says it was trained on data up to {cutoff}, more than {max_ahead} days after today. Check the date and time of the Home Assistant host. If they are right, the model file is wrong: update the Spot Forecast integration."
+    },
+    "forecast_stale": {
+      "title": "Spot Forecast {zone}: no new forecast",
+      "description": "No forecast run has succeeded since {since}. The last error was:\n\n`{error}`\n\nThe last forecast stays for up to 36 hours after the last successful run, then only the known prices remain. Failed runs are tried again automatically, at least every 3 hours, and this notice disappears after the next successful one. If a data source is down, there is nothing to do but wait. To try again at once, reload the integration."
     }
   }
 }

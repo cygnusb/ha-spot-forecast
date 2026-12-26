@@ -132,6 +132,11 @@ log), the retries at debug level, and the first success after it at info level. 
 run the forecast part is dropped and only the known prices remain, so an old
 forecast never looks like a fresh one.
 
+When no run has succeeded for more than 7 hours, a notice under
+**Settings > Repairs** names the last error and the source that failed. It
+disappears after the next successful run. For automations, use the `stale`
+attribute of the price sensor.
+
 ## Troubleshooting
 
 *Download diagnostics* in the ⋮ menu of the integration entry dumps the active model (version,
