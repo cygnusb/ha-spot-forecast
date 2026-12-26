@@ -126,6 +126,9 @@ While Energy-Charts fails, the prices come straight from
 one small file per week, about eight requests per run. Nothing needs to be
 set up for this, and the next run asks Energy-Charts first again.
 
+When Energy-Charts answers but lacks some prices, SMARD fills the gaps. Prices
+for tomorrow count as missing once a part of them is there, or from 14:00 on.
+
 ## When a source fails
 
 Prices fail only when both Energy-Charts and SMARD do. A failed run keeps the

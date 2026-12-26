@@ -230,6 +230,7 @@ class Sources:
         hydro_range: Any = None,
         zone_prices_status: dict[str, int] | None = None,
         prices_until: dict[str, datetime] | None = None,
+        prices_without: tuple[datetime, datetime] | None = None,
         prices_status: int = 200,
         weather_status: int = 200,
         previous_runs_status: int = 200,
@@ -246,7 +247,8 @@ class Sources:
         backfill requests (date ranges) get ``hydro_range`` if given, else the range
         recording, whole.
         ``zone_prices_status`` answers a zone's price requests with that HTTP status, and
-        ``prices_until`` serves a zone's prices only before that instant.
+        ``prices_until`` serves a zone's prices only before that instant, and
+        ``prices_without`` leaves that span out for every zone (Energy-Charts only, both).
         ``price_overrides`` sets the price (EUR/MWh) of the quarter hours starting at the
         given instants. ``through`` extends the prices past the recording to the end of that
         local day (see ``_extended``). Prices are cut to the requested ``start``/``end``
@@ -276,6 +278,7 @@ class Sources:
         if prices_status != 200:
             self._mock.get(EC_URL, status=prices_status)
         else:
+            gap = [t.timestamp() for t in prices_without or (T10, T10)]
 
             async def respond(method, url, data):
                 zone = url.query["bzn"]
@@ -291,7 +294,7 @@ class Sources:
                 pairs = [
                     (u, p)
                     for u, p in zip(doc["unix_seconds"], doc["price"], strict=True)
-                    if lo <= u < hi
+                    if lo <= u < hi and not gap[0] <= u < gap[1]
                 ]
                 body = {"unix_seconds": [u for u, _ in pairs], "price": [p for _, p in pairs]}
                 return AiohttpClientMockResponse(method, url, json=body)

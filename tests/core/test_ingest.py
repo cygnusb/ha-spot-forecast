@@ -8,8 +8,10 @@ import pytest
 
 from core.ingest import (
     MarketSlot,
+    fill_gaps,
     hourly_prices,
     merge_hourly,
+    missing_spans,
     parse_energy_charts,
     parse_open_meteo,
     weather_by_horizon_from_previous_runs,
@@ -50,6 +52,39 @@ def test_energy_charts_skips_none():
 def test_hourly_prices_gap_is_nan():
     slots = parse_energy_charts({**_doc([1, 2, 3], step=3600), "price": [1, None, 3]})
     np.testing.assert_array_equal(hourly_prices(slots).values, [1, np.nan, 3])
+
+
+def test_a_left_out_stamp_does_not_stretch_the_slot_before_it():
+    doc = _doc([1, 2, 3, 4, 5], step=3600)
+    doc = {"unix_seconds": doc["unix_seconds"][::4], "price": doc["price"][::4]}
+    slots = parse_energy_charts(doc)
+    assert [s.end - s.start for s in slots] == [timedelta(hours=1)] * 2
+
+    doc = _doc([1, 2, 3, 4, 5, 6, 7, 8])
+    doc = {key: doc[key][:3] + doc[key][5:] for key in ("unix_seconds", "price")}
+    slots = parse_energy_charts(doc)
+    assert [s.end - s.start for s in slots] == [timedelta(minutes=15)] * 6
+    assert parse_energy_charts({"unix_seconds": [], "price": []}) == []
+
+
+def test_missing_spans():
+    slots = parse_energy_charts(_doc([None, 2, None, None, 5, 6]))
+    q = timedelta(minutes=15)
+    assert missing_spans(slots, T0, T0 + 8 * q) == [
+        (T0, T0 + q),
+        (T0 + 2 * q, T0 + 4 * q),
+        (T0 + 6 * q, T0 + 8 * q),
+    ]
+    assert missing_spans(slots, T0 + 4 * q, T0 + 6 * q) == []
+    assert missing_spans([], T0, T0 + q) == [(T0, T0 + q)]
+
+
+def test_fill_gaps_keeps_the_first_source_and_adds_only_what_it_lacks():
+    first = parse_energy_charts(_doc([1, None, None, 4]))
+    second = parse_energy_charts(_doc([10, 20, 30, 40, 50]))
+    assert [s.price for s in fill_gaps(first, second)] == [1, 20, 30, 4, 50]
+    # an hour that overlaps a known quarter hour is not added
+    assert fill_gaps(first, parse_energy_charts(_doc([9], step=3600))) == first
 
 
 def test_merge_hourly_b_wins_on_overlap():
