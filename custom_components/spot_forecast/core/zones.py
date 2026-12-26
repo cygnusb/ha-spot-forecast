@@ -340,6 +340,9 @@ CH = Zone(
 )  # fmt: skip
 
 ZONES: dict[str, Zone] = {z.code: z for z in (DE_LU, NL, DK1, DK2, NO2, BE, CH)}
+
+# SMARD's series ("filter") of the day-ahead price, by zone code: the fallback for Energy-Charts
+SMARD_IDS = {"DE-LU": 4169, "NL": 256, "DK1": 252, "DK2": 253, "NO2": 4997, "BE": 4996, "CH": 259}
 """Supported zones by code; the first is the config flow's default."""
 
 

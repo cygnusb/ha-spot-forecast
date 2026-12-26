@@ -57,9 +57,9 @@ from custom_components.spot_forecast.core.zones import (
     NO2,
     POINTS,
     S_VARS,
+    SMARD_IDS,
 )
 from custom_components.spot_forecast.sources import http
-from custom_components.spot_forecast.sources.smard import SMARD_IDS
 
 pytest_plugins = "pytest_homeassistant_custom_component"
 
