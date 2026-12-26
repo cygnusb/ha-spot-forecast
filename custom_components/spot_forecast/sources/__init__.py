@@ -1,1 +1,1 @@
-"""Key-free data sources: Energy-Charts prices and Open-Meteo weather."""
+"""Key-free data sources: Energy-Charts (or SMARD) prices and Open-Meteo weather."""

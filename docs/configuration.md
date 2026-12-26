@@ -115,9 +115,15 @@ A forecast run happens:
 That is about 6 to 8 runs a day, each with one request to Energy-Charts and
 two to Open-Meteo.
 
+While Energy-Charts fails, the prices come straight from
+[SMARD](https://www.smard.de/), the publisher of the same data: an index and
+one small file per week, about eight requests per run. Nothing needs to be
+set up for this, and the next run asks Energy-Charts first again.
+
 ## When a source fails
 
-A failed request keeps the last forecast. `stale: true` on the price sensor
+Prices fail only when both Energy-Charts and SMARD do. A failed run keeps the
+last forecast. `stale: true` on the price sensor
 and its `issued_at` show that it is old. A failed run is tried again 20 minutes
 later; each further failure in a row doubles the wait, up to 3 hours, and a
 regular run that comes sooner always happens. Only the first failure of an

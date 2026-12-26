@@ -57,6 +57,7 @@ from custom_components.spot_forecast.core.zones import (
     S_VARS,
 )
 from custom_components.spot_forecast.sources import http
+from custom_components.spot_forecast.sources.smard import SMARD_IDS
 
 pytest_plugins = "pytest_homeassistant_custom_component"
 
@@ -102,6 +103,7 @@ def hass_with_recorder(recorder_mock, enable_custom_integrations, hass) -> HomeA
 
 
 EC_URL = "https://api.energy-charts.info/price"
+SMARD_URL = "https://www.smard.de/app/chart_data/"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 MODELS_BASE = MANIFEST_URL.rsplit("/", 1)[0] + "/"  # the ``models`` release's download URL
@@ -229,6 +231,7 @@ class Sources:
         previous_runs_status: int = 200,
         price_overrides: dict[datetime, float] | None = None,
         through: date | None = None,
+        smard: bool = False,
     ) -> None:
         """Replace all registered responses (and the call log).
 
@@ -242,13 +245,12 @@ class Sources:
         ``price_overrides`` sets the price (EUR/MWh) of the quarter hours starting at the
         given instants. ``through`` extends the prices past the recording to the end of that
         local day (see ``_extended``). Prices are cut to the requested ``start``/``end``
-        market days.
+        market days. With ``smard`` the fallback source serves the same prices as weekly
+        files, whatever Energy-Charts answers; without it SMARD answers HTTP 500.
         """
         self._mock.clear_requests()
-        if prices_status != 200:
-            self._mock.get(EC_URL, status=prices_status)
-        else:
-            docs = {}
+        docs = {}
+        if prices_status == 200 or smard:
             served = (
                 ("DE-LU", prices),
                 ("NL", nl_prices),
@@ -261,6 +263,13 @@ class Sources:
                     docs[zone] = doc = _extended(doc, through)
                 for at, price in (price_overrides or {}).items():
                     doc["price"][doc["unix_seconds"].index(int(at.timestamp()))] = price
+        if smard:
+            self._serve_smard(docs)
+        else:
+            self._mock.get(re.compile("^" + re.escape(SMARD_URL)), status=500)
+        if prices_status != 200:
+            self._mock.get(EC_URL, status=prices_status)
+        else:
 
             async def respond(method, url, data):
                 zone = url.query["bzn"]
@@ -338,6 +347,22 @@ class Sources:
             return AiohttpClientMockResponse(method, url, response=body)
 
         self._mock.get(re.compile("^" + re.escape(MODELS_BASE)), side_effect=release)
+
+    def _serve_smard(self, docs: dict[str, dict]) -> None:
+        """SMARD's index and weekly files (Monday 00:00 local) with the prices of ``docs``."""
+        for zone, doc in docs.items():
+            weeks: dict[int, list] = {}
+            for stamp, price in zip(doc["unix_seconds"], doc["price"], strict=True):
+                day = datetime.fromtimestamp(stamp, BERLIN).date()
+                monday = datetime.combine(day - timedelta(days=day.weekday()), time(), BERLIN)
+                weeks.setdefault(int(monday.timestamp()) * 1000, []).append([stamp * 1000, price])
+            base = f"{SMARD_URL}{SMARD_IDS[zone]}/DE/"
+            self._mock.get(f"{base}index_quarterhour.json", json={"timestamps": list(weeks)})
+            for week, series in weeks.items():
+                self._mock.get(
+                    f"{base}{SMARD_IDS[zone]}_DE_quarterhour_{week}.json",
+                    json={"meta_data": {"version": 1}, "series": series},
+                )
 
     def fail_all(self) -> None:
         """Every source answers HTTP 500."""

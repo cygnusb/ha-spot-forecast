@@ -251,7 +251,7 @@ other. See [docs/smart-battery-pilot.md](docs/smart-battery-pilot.md).
 
 | Data | Source | Licence |
 |---|---|---|
-| Day-ahead prices DE-LU, NL, DK1, DK2 and NO2 | [Energy-Charts](https://www.energy-charts.info/) (Fraunhofer ISE), price data from Bundesnetzagentur \| SMARD.de | CC BY 4.0 |
+| Day-ahead prices DE-LU, NL, DK1, DK2 and NO2 | [Energy-Charts](https://www.energy-charts.info/) (Fraunhofer ISE), or [SMARD](https://www.smard.de/) directly while it is unavailable; price data from Bundesnetzagentur \| SMARD.de | CC BY 4.0 |
 | Weather forecasts (ECMWF IFS 0.25°, and its previous runs for the backfill) | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0, free for non-commercial use |
 
 No keys, no accounts. The price sensor names both sources in its
