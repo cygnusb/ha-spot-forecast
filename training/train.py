@@ -6,7 +6,7 @@ python -m training.train --raw DIR --out DIR --cutoff YYYY-MM-DD [--zone CODE]
 
 Besides the model file, backfill, metrics and report it writes the walk-forward predictions
 (``<version>.predictions.json.gz``, see ``write_predictions``). A zone with a parent zone
-(``Zone.parent``, DK1 and DK2) needs the parent's model of the same cutoff and its
+(``Zone.parent``: DK1, DK2 and BE) needs the parent's model of the same cutoff and its
 predictions file (``--parent-model``, ``--parent-predictions``, both from the parent's
 training): the walk-forward, the offsets, metrics, report and backfill are those of the
 blend, and the model file embeds the parent's model.

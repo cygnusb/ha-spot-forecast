@@ -108,7 +108,47 @@ def no_holidays(year: int) -> frozenset[date]:
     )
 
 
-_CALENDARS = {"DE": de_holidays, "NL": nl_holidays, "DK": dk_holidays, "NO": no_holidays}
+def be_holidays(year: int) -> frozenset[date]:
+    """Belgian national holidays of ``year`` (as the ``holidays`` package lists them)."""
+    easter = _easter(year)
+    return frozenset(
+        {
+            date(year, 1, 1),
+            easter,
+            easter + timedelta(days=1),  # Paasmaandag
+            date(year, 5, 1),
+            easter + timedelta(days=39),  # O.L.H. Hemelvaart
+            easter + timedelta(days=49),  # Pinksteren
+            easter + timedelta(days=50),  # Pinkstermaandag
+            date(year, 7, 21),  # Nationale feestdag
+            date(year, 8, 15),  # O.L.V. Hemelvaart
+            date(year, 11, 1),  # Allerheiligen
+            date(year, 11, 11),  # Wapenstilstand
+            date(year, 12, 25),
+        }
+    )
+
+
+def ch_holidays(year: int) -> frozenset[date]:
+    """Swiss holidays of ``year`` that every canton has (as the ``holidays`` package lists them)."""
+    return frozenset(
+        {
+            date(year, 1, 1),
+            _easter(year) + timedelta(days=39),  # Auffahrt
+            date(year, 8, 1),  # Bundesfeier
+            date(year, 12, 25),
+        }
+    )
+
+
+_CALENDARS = {
+    "DE": de_holidays,
+    "NL": nl_holidays,
+    "DK": dk_holidays,
+    "NO": no_holidays,
+    "BE": be_holidays,
+    "CH": ch_holidays,
+}
 
 
 def holidays(country: str, year: int) -> frozenset[date]:

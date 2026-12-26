@@ -5,6 +5,8 @@
   "zip_release": true,
   "filename": "spot_forecast.zip",
   "country": [
+    "BE",
+    "CH",
     "DE",
     "DK",
     "LU",

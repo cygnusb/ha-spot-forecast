@@ -151,14 +151,16 @@ def test_an_erroring_or_lagging_zone_does_not_block_the_next(tmp_path, fake_ci, 
     outcomes.update({"DE-LU": "error", "NL": "pass"})
     rc, summary, out = _go(tmp_path)
     assert rc == 1  # reported, after NL ran and the files are written
-    # DK1 and DK2 blend with DE-LU: skipped, as errors
-    assert summary["errors"] == ["DE-LU", "DK1", "DK2"] and summary["passed"] == ["nl-2026-11"]
+    # DK1, DK2 and BE blend with DE-LU: skipped, as errors
+    assert summary["errors"] == ["DE-LU", "DK1", "DK2", "BE"] and summary["passed"] == [
+        "nl-2026-11"
+    ]
     assert "weather nrw__wind ends before the cutoff" in capsys.readouterr().err
     assert _final(out)["zones"]["de_lu"] == DOWNLOADED["zones"]["de_lu"]
 
     outcomes.update({"DE-LU": "lag"})
     rc, summary, _ = _go(tmp_path / "again")
-    assert rc == 0 and summary["lagged"] == ["DE-LU", "DK1", "DK2"]
+    assert rc == 0 and summary["lagged"] == ["DE-LU", "DK1", "DK2", "BE"]
     assert summary["passed"] == ["nl-2026-11"]
 
 
@@ -184,7 +186,7 @@ def test_options_reach_every_zone(tmp_path, fake_ci):
 def test_zones_train_in_order_parent_first(tmp_path, fake_ci):
     _, seen = fake_ci
     _go(tmp_path)
-    assert list(seen) == ["DE-LU", "NL", "DK1", "DK2", "NO2"]
+    assert list(seen) == ["DE-LU", "NL", "DK1", "DK2", "NO2", "BE", "CH"]
 
 
 @pytest.mark.parametrize("de_lu", ["pass", "fail", "published"])
@@ -231,7 +233,7 @@ def test_de_lu_without_a_candidate_skips_dk_and_keeps_their_entries(
     downloaded = {**DOWNLOADED, "zones": {**DOWNLOADED["zones"], "dk1": {"version": "dk1-2026-10"}}}
     rc, summary, out = _go(tmp_path, downloaded)
     assert "DK1" not in seen and "DK2" not in seen  # never trained
-    assert summary[listed] == ["DE-LU", "DK1", "DK2"]
+    assert summary[listed] == ["DE-LU", "DK1", "DK2", "BE"]
     assert summary["zones"]["dk1"] == {"rc": 1 if de_lu == "error" else 2,
                                        "skipped": "parent DE-LU"}  # fmt: skip
     assert rc == (1 if de_lu == "error" else 0)
@@ -242,14 +244,17 @@ def test_de_lu_without_a_candidate_skips_dk_and_keeps_their_entries(
 
 
 @pytest.mark.parametrize("de_lu", ["error", "lag", "fail"])
-def test_no2_trains_whatever_de_lu_does(tmp_path, fake_ci, de_lu):
-    """NO2 has no parent: a DE-LU error, data lag or failed gate never skips it."""
+@pytest.mark.parametrize("code", ["NO2", "CH"])
+def test_a_zone_without_a_parent_trains_whatever_de_lu_does(tmp_path, fake_ci, de_lu, code):
+    """NO2 and CH have no parent (CH only reads DE-LU data): a DE-LU error, data lag or
+    failed gate never skips them."""
     outcomes, seen = fake_ci
-    outcomes.update({"DE-LU": de_lu, "NO2": "pass"})
+    outcomes.update({"DE-LU": de_lu, code: "pass"})
     _, summary, out = _go(tmp_path)
-    assert "--parent-model" not in seen["NO2"]["argv"]
-    assert summary["zones"]["no2"]["rc"] == 0 and summary["passed"][-1] == "no2-2026-11"
-    assert _final(out)["zones"]["no2"] == {"version": "no2-2026-11"}
+    assert "--parent-model" not in seen[code]["argv"]
+    slug = code.lower()
+    assert summary["zones"][slug]["rc"] == 0 and summary["passed"][-1] == f"{slug}-2026-11"
+    assert _final(out)["zones"][slug] == {"version": f"{slug}-2026-11"}
 
 
 def test_de_lu_without_its_files_skips_dk(tmp_path, fake_ci, monkeypatch):
@@ -266,4 +271,4 @@ def test_de_lu_without_its_files_skips_dk(tmp_path, fake_ci, monkeypatch):
 
     monkeypatch.setattr(ci, "run", run)
     rc, summary, _ = _go(tmp_path)
-    assert rc == 1 and "DK1" not in seen and summary["errors"] == ["DK1", "DK2"]
+    assert rc == 1 and "DK1" not in seen and summary["errors"] == ["DK1", "DK2", "BE"]

@@ -47,6 +47,8 @@ from custom_components.spot_forecast.const import (
     MANIFEST_URL,
 )
 from custom_components.spot_forecast.core.zones import (
+    BE,
+    CH,
     DE_LU,
     DK1,
     DK2,
@@ -167,13 +169,14 @@ _DE_LU_RECORDINGS = (
 # NO2's recordings (see fixtures/README.md): prices, its point set of N_VARS points (its other
 # two hold DE-LU points only) and the hydro history, live (``past_days``) and as a date range
 NO2_PRICES = "energy_charts_price_no2.json"
+BE_CH_PRICES = {"BE": "energy_charts_price_be.json", "CH": "energy_charts_price_ch.json"}
 NO2_HYDRO = "open_meteo_hydro_no2.json"
 NO2_HYDRO_RANGE = "open_meteo_prev_hydro_no2.json"
 NO2_HYDRO_LATITUDES = ",".join(str(POINTS[p][0][0]) for p in NO2.hydro_points)
 
 
 def dk_weather(recorded: Callable[[str], Any], zone, previous: bool) -> list[tuple[str, Any]]:
-    """Per point set of ``zone`` (DK1, DK2 or NO2): its latitudes and the recorded response.
+    """Per point set of ``zone`` (all but DE-LU and NL): its latitudes and the recorded response.
 
     A point set of DE-LU points is DE-LU's recording, its location documents reordered to
     the set's point order (Open-Meteo answers in request order); the others are the zone's
@@ -222,6 +225,7 @@ class Sources:
         nl_prices: str = NL_PRICES,
         dk_prices: dict[str, str] | None = None,
         no2_prices: str = NO2_PRICES,
+        be_ch_prices: dict[str, str] | None = None,
         hydro: Any = None,
         hydro_range: Any = None,
         zone_prices_status: dict[str, int] | None = None,
@@ -236,10 +240,11 @@ class Sources:
         """Replace all registered responses (and the call log).
 
         ``prices`` are DE-LU's, ``nl_prices`` NL's, ``dk_prices`` DK1's and DK2's,
-        ``no2_prices`` NO2's (by the request's ``bzn``); the NL, DK and NO2 weather is served
-        for their own point sets. NO2's live hydro history request (``past_days``) gets
-        ``hydro`` if given, else its recording; its backfill requests (date ranges) get
-        ``hydro_range`` if given, else the range recording, whole.
+        ``no2_prices`` NO2's, ``be_ch_prices`` BE's and CH's (by the request's ``bzn``); the
+        weather of every zone but DE-LU is served for its own point sets. NO2's live hydro
+        history request (``past_days``) gets ``hydro`` if given, else its recording; its
+        backfill requests (date ranges) get ``hydro_range`` if given, else the range
+        recording, whole.
         ``zone_prices_status`` answers a zone's price requests with that HTTP status, and
         ``prices_until`` serves a zone's prices only before that instant.
         ``price_overrides`` sets the price (EUR/MWh) of the quarter hours starting at the
@@ -256,6 +261,7 @@ class Sources:
                 ("NL", nl_prices),
                 *(dk_prices or DK_PRICES).items(),
                 ("NO2", no2_prices),
+                *(be_ch_prices or BE_CH_PRICES).items(),
             )
             for zone, name in served:
                 doc = docs[zone] = _with_history(self._recorded(name))
@@ -307,7 +313,7 @@ class Sources:
                 self._mock.get(
                     FORECAST_URL, params={"latitude": latitudes}, json=self._recorded(name)
                 )
-            for zone in (DK1, DK2, NO2):
+            for zone in (DK1, DK2, NO2, BE, CH):
                 for latitudes, body in dk_weather(self._recorded, zone, previous=False):
                     self._mock.get(FORECAST_URL, params={"latitude": latitudes}, json=body)
         if previous_runs_status != 200:
@@ -326,7 +332,7 @@ class Sources:
                 self._mock.get(
                     PREVIOUS_RUNS_URL, params={"latitude": latitudes}, json=self._recorded(name)
                 )
-            for zone in (DK1, DK2, NO2):
+            for zone in (DK1, DK2, NO2, BE, CH):
                 for latitudes, body in dk_weather(self._recorded, zone, previous=True):
                     self._mock.get(PREVIOUS_RUNS_URL, params={"latitude": latitudes}, json=body)
             self._mock.get(

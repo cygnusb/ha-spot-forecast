@@ -17,8 +17,8 @@ right after them. The anchor is in the sensor's `anchor_day` attribute.
 
 | What | Source | When |
 |---|---|---|
-| Day-ahead prices of the zone, the last 40 days | [Energy-Charts](https://www.energy-charts.info/) `/price?bzn=DE-LU` (or `NL`, `DK1`, `DK2`, `NO2`; DK1 and DK2 also read DE-LU's); while it fails, the same data from [SMARD](https://www.smard.de/) | every run, one request (DK: two, one after the other) |
-| Weather forecast, hourly, 8 days, ECMWF IFS 0.25° | [Open-Meteo](https://open-meteo.com/), one multi-location request per set of points with the same variables (DE-LU: German points, neighbour points; NL, NO2: three; DK1, DK2: four) | every run |
+| Day-ahead prices of the zone, the last 40 days | [Energy-Charts](https://www.energy-charts.info/) `/price?bzn=DE-LU` (or `NL`, `DK1`, `DK2`, `NO2`, `BE`, `CH`; DK1, DK2, BE and CH also read DE-LU's); while it fails, the same data from [SMARD](https://www.smard.de/) | every run, one request (DK1, DK2, BE, CH: two, one after the other) |
+| Weather forecast, hourly, 8 days, ECMWF IFS 0.25° | [Open-Meteo](https://open-meteo.com/), one multi-location request per set of points with the same variables (DE-LU: German points, neighbour points; NL, NO2, BE: three; DK1, DK2, CH: four) | every run |
 | NO2 only: precipitation and temperature of the hydro points, the last 92 days | Open-Meteo previous runs, the forecasts issued two days before each hour | every run, one request |
 | Installed wind and solar capacity (DE-LU) | the model file (last training value) | |
 | Public holidays of the zone's country | computed in the integration | |
@@ -93,6 +93,49 @@ fetches the weather of all its own and neighbour points and of every DE-LU
 point (the DE-LU model needs them all). The calendar is the Danish one plus
 Christmas Eve and New Year's Eve, which are days off in practice; Store
 bededag counts up to 2023, when it was abolished.
+
+## BE: blended with DE-LU
+
+Belgium works like the Danish zones: a forecast is the 50/50 average of the
+zone's own model, with the same DE-LU inputs, and of the DE-LU model embedded
+in the model file. In the research backtest that was the best of the options
+tried (`research/zones/README.md`, section "BE and CH").
+
+| Role | Points |
+|---|---|
+| Own | `nb_be`, `be_offshore`, `be_flanders`, `be_antwerp`, `be_wallonia` |
+| Wind index | `be_offshore`, `be_flanders`, `be_antwerp`, `be_wallonia` |
+| Solar estimate | `be_flanders`, `be_antwerp`, `be_wallonia` |
+| Neighbours | `nb_nl`, `nl_borssele`, `nl_brabant`, `nb_fr_north`, `nb_fr_south`, `nrw`, `north_sea` |
+| Neighbour wind | `nb_nl`, `nl_borssele`, `nb_fr_north`, `north_sea` |
+| Neighbour hydro (precipitation) | `nb_fr_south` |
+
+The `be_*` points have wind, temperature and cloud cover. The calendar is the
+Belgian national one.
+
+## CH: own model with DE-LU inputs
+
+Switzerland has its own model only. It gets the DE-LU inputs described for DK
+(raw weather series, aggregates and price features), which made it better in
+the research backtest, but it is not blended: Swiss prices are higher than
+German ones, so the DE-LU forecast is about 1.9 ct/kWh too low for CH, and
+averaging with it made the forecast worse. Without the DE-LU prices of the
+anchor day there is no new CH forecast, as for the blended zones.
+
+| Role | Points |
+|---|---|
+| Own | `nb_alps_ch`, `ch_mittelland`, `ch_geneva`, `ch_ticino`, `ch_graubuenden` |
+| Wind index | `ch_mittelland`, `ch_geneva` |
+| Solar estimate | `ch_mittelland`, `ch_geneva` |
+| Own hydro (precipitation) | `nb_alps_ch`, `ch_ticino`, `ch_graubuenden` |
+| Neighbours | `bawue`, `bayern`, `nb_fr_north`, `nb_fr_south`, `nb_alps_at`, `it_milan` |
+| Neighbour wind | `bawue`, `bayern`, `nb_fr_north` |
+| Neighbour hydro (precipitation) | `nb_alps_at`, `nb_fr_south` |
+
+`ch_mittelland`, `ch_geneva` and `it_milan` have wind, temperature and cloud
+cover, `ch_ticino` and `ch_graubuenden` wind, temperature and precipitation.
+The calendar holds the four holidays every canton has: New Year, Ascension Day,
+1 August and Christmas Day.
 
 ## NO2: hydro features
 

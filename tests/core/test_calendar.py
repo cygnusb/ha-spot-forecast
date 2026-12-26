@@ -59,6 +59,13 @@ def test_no_edge_cases():
     assert date(2026, 10, 25) not in holidays("NO", 2026)  # an ordinary Sunday
 
 
+@pytest.mark.parametrize("country", ["BE", "CH"])
+@pytest.mark.parametrize("year", range(2020, 2041))
+def test_be_and_ch_match_holidays_package(country, year):
+    expected = frozenset(holidays_package.country_holidays(country, years=year).keys())
+    assert holidays(country, year) == expected
+
+
 def test_unknown_country_raises():
     with pytest.raises(KeyError):
         holidays("AT", 2026)

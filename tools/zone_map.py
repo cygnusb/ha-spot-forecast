@@ -50,6 +50,8 @@ ZONES: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "DK2": ((), ("DK-84", "DK-85"), False),
     # the NO2 price area follows grid lines, not county borders: Agder, Rogaland, Telemark
     "NO2": ((), ("NO-08", "NO-09", "NO-10", "NO-11"), True),
+    "BE": (("BEL",), (), False),
+    "CH": (("CHE",), (), False),
 }
 
 
