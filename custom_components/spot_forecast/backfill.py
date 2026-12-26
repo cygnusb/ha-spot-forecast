@@ -30,9 +30,9 @@ from .core.ingest import hourly_prices
 from .core.ledger import ISSUE_HOUR, Run, runs_from_backfill_file
 from .core.model import ModelFile
 from .core.zones import Zone
-from .sources.energy_charts import fetch_price_inputs, fetch_prices
 from .sources.http import SourceError
 from .sources.open_meteo import fetch_hydro_history, fetch_previous_runs
+from .sources.prices import fetch_price_inputs, fetch_prices
 
 if TYPE_CHECKING:
     from .coordinator import SpotForecastCoordinator
