@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import datetime
 import inspect
 import logging
@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from .const import STORE_KEY, STORE_VERSION
 from .core.ingest import MarketSlot
 from .core.ledger import Ledger
+from .core.price_sensor import Reading
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ class StoredState:
     last_success: datetime | None
     backfill_done_days: int  # the widest backfill window completed
     last_attempt_failed: bool  # keeps an outage visible as ``stale`` across a restart
+    checked_sensor: tuple[str, Reading] | None = None  # the fallback sensor that last matched
 
 
 EMPTY = StoredState(Ledger(), (), None, 0, False)
@@ -66,7 +68,8 @@ class ForecastStore:
 
         A payload that cannot be read (damaged, or an unknown layout) is dropped with a
         warning instead of failing setup on every retry. Keys added later
-        (``backfill_done_days``, ``last_attempt_failed``) read as 0 and False when missing.
+        (``backfill_done_days``, ``last_attempt_failed``, ``sensor_reading``) read as 0, False
+        and None when missing.
         """
         data = await self._store.async_load()
         if data is None:
@@ -119,6 +122,9 @@ def _to_json(state: StoredState) -> dict[str, Any]:
         "last_success": None if state.last_success is None else state.last_success.isoformat(),
         "backfill_done_days": state.backfill_done_days,
         "last_attempt_failed": state.last_attempt_failed,
+        "sensor_reading": None
+        if state.checked_sensor is None
+        else [state.checked_sensor[0], *astuple(state.checked_sensor[1])],
     }
 
 
@@ -129,10 +135,12 @@ def _from_json(data: dict[str, Any]) -> StoredState:
         for start, end, price in data["market"]
     )
     last = data["last_success"]
+    sensor = data.get("sensor_reading")
     return StoredState(
         Ledger.from_json(data["ledger"]),
         market,
         None if last is None else datetime.fromisoformat(last),
         int(data.get("backfill_done_days", 0)),
         bool(data.get("last_attempt_failed", False)),
+        None if sensor is None else (sensor[0], Reading(*sensor[1:])),
     )

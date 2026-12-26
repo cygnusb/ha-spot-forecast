@@ -58,6 +58,7 @@ right after setup and without access to GitHub.
 | Peak price threshold | the model's, 21.2 ct/kWh | 0–100 ct/kWh | Wholesale price at or above which an hour counts as a price peak, for the [peak-risk sensor](entities.md#peak-risk). |
 | Backfill window (days) | 60 | 0–180 | How many past days of forecasts are reconstructed on first start, so the look-back card and the calibration have history. 0 turns the backfill off. |
 | Update models automatically | on | | Check for a newer model for the zone after setup and once a day between 03:00 and 06:00, and download it if it passes its checks. Off stops further downloads; a model downloaded before stays in use (see [model updates](model.md#model-updates)). |
+| Fallback price sensor | none | a sensor | Prices from another integration, for when Energy-Charts and SMARD both lack them (see [fallback price sensor](#fallback-price-sensor)). Not offered for DK1, DK2, BE and CH, which also need DE-LU's prices. |
 
 The default peak threshold is the 97th percentile of hourly prices in the
 model's last training year. As long as you leave it at that value, it follows
@@ -131,7 +132,8 @@ for tomorrow count as missing once a part of them is there, or from 14:00 on.
 
 ## When a source fails
 
-Prices fail only when both Energy-Charts and SMARD do. A failed run keeps the
+Prices fail only when both Energy-Charts and SMARD do, and the [fallback price
+sensor](#fallback-price-sensor), if you set one, cannot be used. A failed run keeps the
 last forecast. `stale: true` on the price sensor
 and its `issued_at` show that it is old. A failed run is tried again 20 minutes
 later; each further failure in a row doubles the wait, up to 3 hours, and a
@@ -145,6 +147,61 @@ When no run has succeeded for more than 7 hours, a notice under
 **Settings > Repairs** names the last error and the source that failed. It
 disappears after the next successful run. For automations, use the `stale`
 attribute of the price sensor.
+
+## Fallback price sensor
+
+If you already have the day-ahead prices in Home Assistant, from Nordpool or
+your energy supplier, name that sensor in the options as a last resort. It is
+used only when Energy-Charts and SMARD both fail, or both lack prices for today
+or tomorrow that are due. It never replaces their prices, and theirs replace the
+sensor's, in the statistics too, as soon as they are available.
+
+The sensor needs an attribute with a list of times and prices. Names do not matter: each
+number in the list is compared with the prices of Energy-Charts or SMARD, and the one that
+matches is used. This is the
+
+- **bare exchange price**, without VAT, fees or markups,
+- in EUR/kWh,
+- with a start time that has a UTC offset, in steps of up to an hour.
+
+Today's and tomorrow's prices can be in one list, or in two attributes whose names differ only
+in `today` and `tomorrow`, such as `raw_today` and `raw_tomorrow` of the custom Nordpool
+integration. The list must hold published prices, not predictions.
+
+The tests cover the lists of the Nordpool, ENTSO-e, EPEX Spot, Energi Data Service, GE-Spot,
+Zonneplan and Frank Energie custom integrations.
+
+The options show the sensors that have a price per kWh as their unit and a list with times in
+their attributes, or all sensors if there are none. Only the one you choose is compared. That
+is done beforehand: when you save the options, and again on every run while there
+are prices of Energy-Charts or SMARD for the sensor's days. At least 12 hours are compared, and
+all of them must agree within 0.001 EUR/kWh; if not, the options show an error, or the log a
+warning. In an outage the last comparison counts, however long it takes: a sensor that matched
+is used, one that did not, or was never compared, is not.
+
+A sensor that has its prices only with VAT and fees, or in another unit, can be converted with a
+[template sensor](https://www.home-assistant.io/integrations/template/). This
+example is for a sensor with a `prices` list of `from` and `price`, where the price includes
+21 % VAT and a markup of 0.02 EUR/kWh before VAT:
+
+```yaml
+template:
+  - sensor:
+      - name: Bare day-ahead price
+        unique_id: bare_day_ahead_price
+        unit_of_measurement: EUR/kWh
+        availability: "{{ has_value('sensor.my_supplier') }}"
+        state: "{{ (states('sensor.my_supplier') | float / 1.21 - 0.02) | round(5) }}"
+        attributes:
+          prices: >
+            {% set ns = namespace(out=[]) %}
+            {% for p in state_attr('sensor.my_supplier', 'prices') or [] %}
+              {% set ns.out = ns.out + [{
+                'start': (p.from | as_datetime | as_local).isoformat(),
+                'price': (p.price / 1.21 - 0.02) | round(5)}] %}
+            {% endfor %}
+            {{ ns.out }}
+```
 
 ## Troubleshooting
 

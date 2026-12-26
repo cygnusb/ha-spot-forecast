@@ -10,12 +10,14 @@ import logging
 import math
 from typing import Any
 
+from aiohttp import ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import CALLBACK_TYPE, Event, HassJob, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HassJob, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_time_change
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -23,6 +25,7 @@ from . import long_term_statistics
 from .backfill import BackfillResult, run_backfill
 from .const import (
     CONF_BACKFILL_DAYS,
+    CONF_FALLBACK_PRICE_SENSOR,
     CONF_PEAK_THRESHOLD,
     CONF_SURCHARGE,
     CONF_VAT,
@@ -34,10 +37,11 @@ from .const import (
 )
 from .core.features import HORIZONS, Hourly, InsufficientHistory
 from .core.forecast import Slot, run_forecast
-from .core.ingest import MarketSlot, hourly_prices
+from .core.ingest import MarketSlot, fill_gaps, hourly_prices, utc_hour
 from .core.ledger import CALIBRATION_DAYS, PRICE, Ledger, Run, statistic_id
 from .core.model import ModelFile
 from .core.output import prices_attribute
+from .core.price_sensor import Reading, find_reading, has_timed_list, read_slots, readings
 from .core.schedule import STALE_AFTER, choose_anchor, is_expired, is_stale, next_run
 from .core.zones import ZONES, Zone
 from .issues import (
@@ -48,7 +52,7 @@ from .issues import (
 )
 from .sources.http import SourceError
 from .sources.open_meteo import check_hydro_history, fetch_forecast, fetch_hydro_history
-from .sources.prices import fetch_price_inputs, fetch_prices
+from .sources.prices import due_gaps, fetch_price_inputs, fetch_prices
 from .store import ForecastStore, StoredState
 
 UNLOAD_WAIT = 10  # seconds a run in flight may take to finish during unload
@@ -103,6 +107,17 @@ class _Settled:
     accuracy: dict
 
 
+@dataclass(frozen=True)
+class _Market:
+    """The market slots of a run, with what the fallback sensor did; built in the executor."""
+
+    slots: list[MarketSlot]
+    sensor_hours: set[datetime]  # UTC hours whose price is the sensor's, now or from before
+    added: bool  # the sensor filled a gap now
+    reading: Reading | None  # where the sensor has its prices, if its last comparison was good
+    problem: str  # why it cannot be used, if it was needed or does not match
+
+
 class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
     """Runs the forecast at the times ``core.schedule.next_run`` names, not on an interval.
 
@@ -146,6 +161,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._failing_since: datetime | None = None  # this setup's first failure in a row
         self.last_error: str | None = None  # why the last run attempt failed
         self._failure_logged = False  # this setup logged the outage: its retries log at debug
+        # the fallback sensor that last matched the official prices, and where it has them
+        self._checked_sensor: tuple[str, Reading] | None = None
+        self._sensor_logged = ""  # the last message about the fallback sensor, logged once
+        self._sensor_late = False  # it was needed while Home Assistant was still starting
         self._p90_off = dict(model.p90_offsets)
         self._p10_off = dict(model.p10_offsets)
         self._accuracy: dict = {}
@@ -178,6 +197,14 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         """VAT in percent, charged on the exchange part of the total price; without the
         option the zone's default."""
         return float(self.config_entry.options.get(CONF_VAT, self.zone.default_vat))
+
+    @property
+    def fallback_price_sensor(self) -> str | None:
+        """The sensor asked for what Energy-Charts and SMARD lack; None without one, and for
+        a zone that also needs another zone's prices, which one sensor does not have."""
+        if self.zone.price_inputs:
+            return None
+        return self.config_entry.options.get(CONF_FALLBACK_PRICE_SENSOR) or None
 
     async def async_apply_options(self, options: Mapping[str, Any]) -> None:
         """Take over options that only change what is shown, without a reload.
@@ -255,6 +282,7 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._backfill_done_days = stored.backfill_done_days
         self._last_attempt_failed = stored.last_attempt_failed
         self._failures = int(stored.last_attempt_failed)
+        self._checked_sensor = stored.checked_sensor
         self._p90_off, self._p10_off, self._accuracy = await self.hass.async_add_executor_job(
             self._calibration, self._ledger, dt_util.utcnow(), self.peak_threshold
         )
@@ -403,6 +431,7 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
                 self._last_success,
                 self._backfill_done_days,
                 self._last_attempt_failed,
+                self._checked_sensor,
             )
         )
 
@@ -476,14 +505,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         today = self._today(now)
         session = async_get_clientsession(self.hass)
         run_blocking = self.hass.async_add_executor_job
-        market = await fetch_prices(
-            session,
-            self.zone.code,
-            today - timedelta(days=PRICE_HISTORY_DAYS),
-            today + timedelta(days=1),
-            run_blocking=run_blocking,
+        market, sensor_hours = await self._async_market(session, now, ledger)
+        prices, self._market, anchor = await run_blocking(
+            self._take_prices, ledger, market, now, sensor_hours
         )
-        prices, self._market, anchor = await run_blocking(self._take_prices, ledger, market, now)
         extra_prices = await fetch_price_inputs(
             session,
             self.zone,
@@ -519,15 +544,148 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         ledger.add_run(Run(anchor, now, self.model.version, tuple(slots), False))
         return True
 
+    async def _async_market(
+        self, session: ClientSession, now: datetime, ledger: Ledger
+    ) -> tuple[list[MarketSlot], set[datetime]]:
+        """The market slots, and the UTC hours whose prices are the fallback sensor's.
+
+        Every run compares the sensor with the official prices, as long as there are any for
+        its days; the sensor steps in when neither source answers, or for prices of today and
+        tomorrow that are due and missing, if its last comparison was good. ``SourceError``
+        when neither source answers and the sensor cannot be used either.
+        """
+        today = self._today(now)
+        sensor = self.fallback_price_sensor
+        official: list[MarketSlot] | None = None
+        error: SourceError | None = None
+        try:
+            official = await fetch_prices(
+                session,
+                self.zone.code,
+                today - timedelta(days=PRICE_HISTORY_DAYS),
+                today + timedelta(days=1),
+                run_blocking=self.hass.async_add_executor_job,
+            )
+        except SourceError as err:
+            if sensor is None:
+                raise
+            error = err
+        if sensor is None and official is not None and not ledger.from_sensor:
+            return official, set()
+        state = None if sensor is None else self.hass.states.get(sensor)
+        market = await self.hass.async_add_executor_job(
+            self._with_sensor, ledger, official, None if state is None else state.attributes, now
+        )
+        self._sensor_late = (
+            bool(market.problem)
+            and self.hass.state is not CoreState.running
+            and (state is None or not has_timed_list(state.attributes))
+        )
+        reading = market.reading
+        self._checked_sensor = None if sensor is None or reading is None else (sensor, reading)
+        if error is not None and market.problem:
+            raise SourceError(f"{error}; {sensor}: {market.problem}") from error
+        if market.problem:
+            self._log_sensor("Cannot use the fallback price sensor %s: %s", sensor, market.problem)
+        elif error:
+            self._log_sensor("Using the prices of %s: %s", sensor, error)
+        elif market.added:
+            self._log_sensor("Prices are missing, using those of %s", sensor)
+        else:
+            self._sensor_logged = ""
+        return market.slots, market.sensor_hours
+
+    def _with_sensor(
+        self,
+        ledger: Ledger,
+        official: list[MarketSlot] | None,
+        attributes: Mapping[str, Any] | None,
+        now: datetime,
+    ) -> _Market:
+        """``official`` (None: no answer) with its gaps filled (blocking).
+
+        First by the official prices held from before, then by those taken from the sensor in
+        earlier runs, last by the sensor's now, which are compared with official ones only. A
+        sensor without prices, or with too few to compare, keeps the result it had.
+        """
+        sensor = self.fallback_price_sensor
+        today = self._today(now)
+        tomorrow = today + timedelta(days=1)
+        held = self._held(ledger, now)
+        known = fill_gaps(official or [], _official(held, ledger))
+        market = fill_gaps(known, held)
+        if official is None:  # whatever the sensor has of today and tomorrow
+            missing = [(self._midnight(today), self._midnight(tomorrow + timedelta(days=1)))]
+        else:
+            missing = due_gaps(market, self.zone.code, today, tomorrow, now)
+        reading: Reading | None = None
+        if self._checked_sensor is not None and self._checked_sensor[0] == sensor:
+            reading = self._checked_sensor[1]
+        extra: list[MarketSlot] = []
+        problem = ""
+        if sensor is not None:
+            try:
+                reading = find_reading(attributes or {}, known, reading)
+            except ValueError as err:
+                reading, problem = None, str(err)
+            if missing and not problem:
+                slots = [] if reading is None else read_slots(attributes or {}, reading)
+                if attributes is None:
+                    problem = "not found"
+                elif not slots and (reading is not None or not readings(attributes)):
+                    problem = "it has no readable prices"
+                elif reading is None:
+                    problem = "it has not passed a comparison with known prices"
+                else:
+                    extra = [s for s in slots if missing[0][0] <= s.start < missing[-1][1]]
+        filled = fill_gaps(market, extra)
+        hours = {utc_hour(s.start) for s in set(filled).difference(known)}
+        return _Market(filled, hours, len(filled) > len(market), reading, problem)
+
+    def _held(self, ledger: Ledger, now: datetime) -> list[MarketSlot]:
+        """The prices known from earlier runs (blocking): the slots kept, before them hours."""
+        first = self._midnight(self._today(now) - timedelta(days=PRICE_HISTORY_DAYS))
+        hour = timedelta(hours=1)
+        hours = [MarketSlot(t, t + hour, p) for t, p in ledger.actual.items() if t >= first]
+        return fill_gaps(self._market, hours)
+
+    async def async_sensor_error(self, entity_id: str) -> str | None:
+        """Why ``entity_id`` cannot be the fallback price sensor, as an error key of the options
+        form; None if it matches the known prices, or too few are known for its days."""
+        state = self.hass.states.get(entity_id)
+        attributes = {} if state is None else state.attributes
+        ledger = self._ledger
+
+        def check() -> str | None:
+            if not readings(attributes):
+                return "sensor_no_prices"
+            try:
+                find_reading(attributes, _official(self._held(ledger, dt_util.utcnow()), ledger))
+            except ValueError:
+                return "sensor_mismatch"
+            return None
+
+        return await self.hass.async_add_executor_job(check)
+
+    def _log_sensor(self, message: str, *args: object) -> None:
+        """Log what the fallback sensor did as a warning, at debug level while it repeats."""
+        level = logging.DEBUG if message == self._sensor_logged else logging.WARNING
+        self._sensor_logged = message
+        _LOGGER.log(level, message, *args)
+
     def _take_prices(
-        self, ledger: Ledger, market: list[MarketSlot], now: datetime
+        self,
+        ledger: Ledger,
+        market: list[MarketSlot],
+        now: datetime,
+        sensor_hours: set[datetime],
     ) -> tuple[Hourly, list[MarketSlot], date]:
-        """Record the hourly prices in ``ledger`` (blocking).
+        """Record the hourly prices in ``ledger`` (blocking); ``sensor_hours`` are not official.
 
         Returns them, the market slots kept for display and the anchor they allow.
         """
         prices = hourly_prices(market)
-        ledger.record_actual(prices)
+        ledger.record_actual(prices, sensor_hours)
         keep_from = self._midnight(self._today(now) - timedelta(days=MARKET_KEEP_DAYS))
         kept = [m for m in market if m.start >= keep_from]
         return prices, kept, choose_anchor(now, market, self.tz)
@@ -586,6 +744,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
             EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
         )
         self.config_entry.async_on_unload(self._async_on_unload)
+        if self._sensor_late:
+            self.config_entry.async_on_unload(async_at_started(self.hass, self._async_on_started))
         self._maybe_start_backfill()
 
     @callback
@@ -643,6 +803,13 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         )
 
     @callback
+    def _async_on_started(self, _hass: HomeAssistant) -> None:
+        """Run again: at setup the integration of the fallback sensor was still loading."""
+        if self._unsub_run is not None:
+            self._unsub_run()
+        self._on_run_due(dt_util.utcnow())
+
+    @callback
     def _on_run_due(self, _now: datetime) -> None:
         self._unsub_run = None
         # a background task: unload cancels it rather than waiting for a slow API
@@ -693,6 +860,11 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._closed = True
         async_delete_stale_issue(self.hass, self.config_entry.entry_id)
         await self._store.async_flush()
+
+
+def _official(slots: list[MarketSlot], ledger: Ledger) -> list[MarketSlot]:
+    """``slots`` without the hours that came from the fallback sensor."""
+    return [s for s in slots if utc_hour(s.start) not in ledger.from_sensor]
 
 
 def _reason(err: Exception) -> str:

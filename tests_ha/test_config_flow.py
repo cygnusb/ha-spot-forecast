@@ -18,12 +18,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.spot_forecast.const import (
     CONF_AUTO_UPDATE,
     CONF_BACKFILL_DAYS,
+    CONF_FALLBACK_PRICE_SENSOR,
     CONF_PEAK_THRESHOLD,
     CONF_SURCHARGE,
     CONF_VAT,
     CONF_ZONE,
     DOMAIN,
 )
+from custom_components.spot_forecast.core.zones import ZONES
 
 PRICE = "sensor.spot_forecast_de_lu_price"
 TOTAL = "sensor.spot_forecast_de_lu_total_price"
@@ -232,6 +234,103 @@ async def test_options_flow_threshold_at_the_model_default_follows_the_model(
     assert entry.options == {CONF_BACKFILL_DAYS: 60, CONF_AUTO_UPDATE: True, CONF_VAT: 19.0}
     assert entry.runtime_data.coordinator.peak_threshold == default
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_checks_sets_and_clears_the_fallback_sensor(
+    hass_with_recorder: HomeAssistant, recorded_sources: None
+) -> None:
+    hass = hass_with_recorder
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    market = entry.runtime_data.coordinator.data.market
+
+    def show(name: str, factor: float) -> None:
+        prices = [{"from": m.start, "price": m.price * factor} for m in market]
+        hass.states.async_set(f"sensor.{name}", "0.1", {"prices": prices})
+
+    show("with_vat", 0.00119)
+    hass.states.async_set("sensor.gone", "0.1")
+    base = {CONF_BACKFILL_DAYS: 30, CONF_AUTO_UPDATE: True}
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    for sensor, error in (
+        ("sensor.gone", "sensor_no_prices"),
+        ("sensor.with_vat", "sensor_mismatch"),
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {**base, CONF_FALLBACK_PRICE_SENSOR: sensor}
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_FALLBACK_PRICE_SENSOR: error}
+        fields = {str(k): k for k in result["data_schema"].schema}  # what was entered stays
+        assert fields[CONF_BACKFILL_DAYS].default() == 30
+        assert fields[CONF_FALLBACK_PRICE_SENSOR].description == {"suggested_value": sensor}
+    assert CONF_FALLBACK_PRICE_SENSOR not in entry.options
+    show("bare", 0.001)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {**base, CONF_FALLBACK_PRICE_SENSOR: "sensor.bare"}
+    )
+    await hass.async_block_till_done()
+    assert entry.runtime_data.coordinator.fallback_price_sensor == "sensor.bare"
+
+    # kept as it is while it has no prices: other options can still be saved
+    hass.states.async_remove("sensor.bare")
+    for sensor in ("sensor.bare", None):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        fields = base if sensor is None else {**base, CONF_FALLBACK_PRICE_SENSOR: sensor}
+        result = await hass.config_entries.options.async_configure(result["flow_id"], fields)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert entry.options.get(CONF_FALLBACK_PRICE_SENSOR) == sensor
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_lists_fallback_sensors_with_a_price_per_kwh_and_a_timed_list(
+    hass_with_recorder: HomeAssistant, recorded_sources: None
+) -> None:
+    hass = hass_with_recorder
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def listed() -> list[str] | None:
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        hass.config_entries.options.async_abort(result["flow_id"])
+        config = result["data_schema"].schema[CONF_FALLBACK_PRICE_SENSOR].config
+        assert PRICE in config["exclude_entities"]  # it ends in forecasts
+        return config.get("include_entities")
+
+    prices = {"prices": [{"from": "2026-10-22T00:00:00+02:00", "price": 0.1}]}
+    euro = {"unit_of_measurement": "EUR/kWh"}
+    hass.states.async_set("sensor.now_only", "0.1", euro)
+    hass.states.async_set("sensor.numbers", "0.1", {**euro, "today": [0.1, 0.2]})
+    hass.states.async_set("sensor.empty", "0.1", {**euro, "prices": []})
+    hass.states.async_set("sensor.solar", "5", {"unit_of_measurement": "kWh", **prices})
+    assert await listed() is None  # none fits: all sensors
+    hass.states.async_set("sensor.supplier", "0.1", {**euro, **prices})
+    hass.states.async_set("sensor.dollar", "0.1", {"unit_of_measurement": "$/kWh", **prices})
+    assert await listed() == ["sensor.supplier", "sensor.dollar"]
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_FALLBACK_PRICE_SENSOR: "sensor.unavailable"}
+    )
+    await hass.async_block_till_done()
+    assert await listed() == ["sensor.supplier", "sensor.dollar", "sensor.unavailable"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("zone", list(ZONES))
+async def test_options_flow_offers_the_fallback_sensor_only_without_price_inputs(
+    hass_with_recorder: HomeAssistant, zone: str
+) -> None:
+    hass = hass_with_recorder
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=zone, data={CONF_ZONE: zone})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    offered = CONF_FALLBACK_PRICE_SENSOR in result["data_schema"].schema
+    assert offered is (zone in ("DE-LU", "NL", "NO2"))
 
 
 async def test_options_flow_falls_back_without_runtime_data(

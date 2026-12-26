@@ -191,6 +191,7 @@ several can run side by side). The options (*Configure* on the integration):
 | Peak price threshold | from the model, 21.2 ct/kWh | Wholesale price at or above which an hour counts as a peak, for the peak-risk sensor. |
 | Backfill window (days) | 60 | Past days of forecasts reconstructed on first start, so the look-back and the calibration have history (0–180, 0 = off). |
 | Update models automatically | on | Check for a newer model after setup and once a day, and download it if it passes its checks. Off stops further downloads; a model downloaded before stays in use. |
+| Fallback price sensor | none | A sensor of another integration, such as Nordpool, ENTSO-e, EPEX Spot or your supplier's, with the bare exchange price in EUR/kWh. Used only when Energy-Charts and SMARD both lack prices, and only if it matches the known ones. Not offered for DK1, DK2, BE and CH. |
 
 Details: [docs/configuration.md](docs/configuration.md).
 
@@ -265,7 +266,8 @@ other. See [docs/smart-battery-pilot.md](docs/smart-battery-pilot.md).
 | Weather forecasts (ECMWF IFS 0.25°, and its previous runs for the backfill) | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0, free for non-commercial use |
 
 No keys, no accounts. The price sensor names both sources in its
-`attribution` attribute.
+`attribution` attribute. If both price sources fail, a
+[fallback price sensor](docs/configuration.md#fallback-price-sensor) of your own can step in.
 
 ## Languages
 

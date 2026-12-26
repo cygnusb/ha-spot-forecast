@@ -6,7 +6,7 @@ A run's slot with horizon ``h`` targets the local day ``anchor + h``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 import json
@@ -82,10 +82,14 @@ class Ledger:
     # (target day, series) pairs whose statistics are written; series is PRICE or "h<h>"
     finalized: set[tuple[date, str]] = field(default_factory=set)
     actual: dict[datetime, float] = field(default_factory=dict)  # UTC hour -> EUR/MWh
+    # the hours in ``actual`` that are the fallback sensor's, until an official price comes
+    from_sensor: set[datetime] = field(default_factory=set)
 
     def copy(self) -> Ledger:
         """A ledger that can be changed without touching this one (runs and slots are frozen)."""
-        return Ledger(dict(self.runs), set(self.finalized), dict(self.actual))
+        return Ledger(
+            dict(self.runs), set(self.finalized), dict(self.actual), set(self.from_sensor)
+        )
 
     def add_run(self, run: Run) -> None:
         """Store ``run`` unless the stored run of its anchor takes precedence.
@@ -103,11 +107,19 @@ class Ledger:
         ):
             self.runs[run.anchor] = run
 
-    def record_actual(self, hourly: Hourly) -> None:
-        """Store every known (non-NaN) hour; later values replace earlier ones."""
+    def record_actual(self, hourly: Hourly, from_sensor: Collection[datetime] = ()) -> None:
+        """Store every known (non-NaN) hour; later values replace earlier ones.
+
+        The hours in ``from_sensor`` are the fallback sensor's prices, all others official.
+        """
         for i, v in enumerate(hourly.values):
             if not np.isnan(v):
-                self.actual[hourly.start + i * _HOUR] = float(v)
+                hour = hourly.start + i * _HOUR
+                self.actual[hour] = float(v)
+                if hour in from_sensor:
+                    self.from_sensor.add(hour)
+                else:
+                    self.from_sensor.discard(hour)
 
     def offsets(
         self, anchor: date, default_p90: Mapping[int, float], default_p10: Mapping[int, float]
@@ -150,6 +162,8 @@ class Ledger:
         horizon (so runs added or completed later, e.g. by the backfill, still produce their
         rows). ``default_*`` are the model's offsets, used by ``offsets`` while a horizon has
         too few residuals. Days whose every series is written are not looked at again.
+        The price rows of a day with prices of the fallback sensor stay open: they go out
+        again with every call until official prices have replaced those.
         Statistic ids are ``<domain>:<zone_id>_<series>``.
         """
         zone = ZoneInfo(tz)
@@ -167,7 +181,8 @@ class Ledger:
                     StatRow(statistic_id(domain, zone_id, PRICE), t, _kwh(self.actual[t]))
                     for t in known
                 ]
-                self.finalized.add((day, PRICE))
+                if self.from_sensor.isdisjoint(known):
+                    self.finalized.add((day, PRICE))
             span = set(hours)
             for h in HORIZONS:
                 run = self.runs.get(day - timedelta(days=h))
@@ -247,6 +262,7 @@ class Ledger:
         cut_t = datetime.combine(cutoff, time(), zone).astimezone(UTC)
         self.runs = {a: r for a, r in self.runs.items() if a >= cutoff}
         self.actual = {t: v for t, v in self.actual.items() if t >= cut_t}
+        self.from_sensor = {t for t in self.from_sensor if t >= cut_t}
         self.finalized = {f for f in self.finalized if f[0] >= cutoff}
 
     def to_json(self) -> dict:
@@ -273,6 +289,7 @@ class Ledger:
             ],
             "finalized": [[d.isoformat(), k] for d, k in sorted(self.finalized)],
             "actual": [[t.isoformat(), v] for t, v in sorted(self.actual.items())],
+            "from_sensor": [t.isoformat() for t in sorted(self.from_sensor)],
         }
 
     @classmethod
@@ -302,6 +319,7 @@ class Ledger:
             runs,
             {(date.fromisoformat(x), str(k)) for x, k in d["finalized"]},
             {_utc(t): float(v) for t, v in d["actual"]},
+            {_utc(t) for t in d.get("from_sensor", ())},  # not in older files
         )
 
 

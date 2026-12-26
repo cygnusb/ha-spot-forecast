@@ -80,6 +80,11 @@ def fill_gaps(market: Sequence[MarketSlot], extra: Sequence[MarketSlot]) -> list
     return sorted(out, key=lambda s: s.start)
 
 
+def utc_hour(t: datetime) -> datetime:
+    """The start of the UTC hour ``t`` lies in."""
+    return t.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
 def _hourly_from(items: Sequence[tuple[datetime, float]]) -> Hourly:
     """Series from (hour start, value) pairs, spanning first to last hour, NaN in gaps."""
     if not items:
@@ -95,8 +100,7 @@ def hourly_prices(slots: Sequence[MarketSlot]) -> Hourly:
     """Mean price per UTC hour (15-minute products to hourly); hours without a slot are NaN."""
     by_hour: dict[datetime, list[float]] = {}
     for s in slots:
-        hour = s.start.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-        by_hour.setdefault(hour, []).append(s.price)
+        by_hour.setdefault(utc_hour(s.start), []).append(s.price)
     return _hourly_from([(h, float(np.mean(p))) for h, p in by_hour.items()])
 
 
