@@ -137,7 +137,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._market: list[MarketSlot] = []
         self._last_success: datetime | None = None
         self._last_attempt_failed = False  # the most recent run attempt failed
-        self._failures = 0  # failed run attempts in a row: retry backoff and log level
+        self._failures = 0  # failed run attempts in a row: retry backoff
+        self._failure_logged = False  # this setup logged the outage: its retries log at debug
         self._p90_off = dict(model.p90_offsets)
         self._p10_off = dict(model.p10_offsets)
         self._accuracy: dict = {}
@@ -296,8 +297,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         except Exception as err:
             if not self._market and _latest_live_run(ledger) is None:
                 raise UpdateFailed(f"no forecast yet and nothing stored: {err}") from err
-            # only the first failure in a row is a warning; the retries log at debug level
-            first = not self._failures
+            # only the first failure in a row is a warning; the retries log at debug level. A
+            # restart clears Home Assistant's log, so an outage it interrupts is logged again.
+            first = not self._failure_logged
+            self._failure_logged = True
             if isinstance(err, (SourceError, InsufficientHistory)):
                 log = _LOGGER.warning if first else _LOGGER.debug
                 log("Forecast run failed, keeping the last forecast: %s", err)
@@ -326,6 +329,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         if ok and self._failures:
             _LOGGER.info("Forecast run succeeded after %d failed attempts", self._failures)
         self._failures = 0 if ok else self._failures + 1
+        if ok:
+            self._failure_logged = False
         self._last_attempt_failed = not ok
 
     def _settle(
@@ -484,7 +489,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         except InsufficientHistory:
             raise
         except Exception:  # noqa: BLE001 - a bug in core: keep the last forecast, show the prices
-            log = _LOGGER.error if not self._failures else _LOGGER.debug
+            log = _LOGGER.error if not self._failure_logged else _LOGGER.debug
+            self._failure_logged = True
             log("Forecast for %s failed, keeping the last forecast", anchor, exc_info=True)
             return False
         ledger.add_run(Run(anchor, now, self.model.version, tuple(slots), False))

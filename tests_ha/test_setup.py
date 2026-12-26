@@ -780,6 +780,27 @@ async def test_outage_flag_is_stored(
     assert hass_storage[f"{DOMAIN}.outage"]["data"]["last_attempt_failed"] is False
 
 
+async def test_outage_is_logged_again_after_a_restart(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A restart clears Home Assistant's log: the outage it interrupts must show up again."""
+    hass = hass_with_recorder
+    entry = await set_up()
+    sources.serve(prices_status=503)
+    await advance(hass, freezer, T10 + timedelta(minutes=15))
+    caplog.clear()
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, T10 + timedelta(hours=2))  # a retry: debug level
+    warnings = [r for r in caplog.records if r.getMessage().startswith("Forecast run failed")]
+    assert [r.levelno for r in warnings if r.levelno >= logging.WARNING] == [logging.WARNING]
+
+
 async def test_removing_the_entry_deletes_its_store(
     hass_with_recorder: HomeAssistant, set_up: SetUp, hass_storage: dict[str, Any]
 ) -> None:
