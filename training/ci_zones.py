@@ -10,7 +10,7 @@ that passed, else the downloaded one, so every zone's entry lands and the others
 they were. A zone that fails its gate, waits for data or errors never stops the next one.
 
 The zones run in ``ZONES`` order, so a parent zone (DE-LU) trains before the zones that blend
-with it (DK1, DK2). Those get the parent's candidate model of this run and its walk-forward
+with it (DK1, DK2, BE). Those get the parent's candidate model of this run and its walk-forward
 predictions from ``--out``/<parent slug>/ (``--parent-model``, ``--parent-predictions``):
 the parent's model is what their model files embed, whether or not the parent's own gate
 passed (a failed parent gate keeps the published parent model for the parent zone, but a

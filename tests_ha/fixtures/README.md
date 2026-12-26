@@ -148,6 +148,22 @@ of 2026-10-23 from `energy_charts_price_no2.json`. The pure tests (`tests/core/t
 read the live hydro body too: on the hours it shares with `open_meteo_prev_no2_n.json`,
 `open_meteo_prev_nb.json` and the training data it equals their `_previous_day2` columns.
 
+## BE and CH
+
+Recorded with one live call each on 2026-12-26 for the BE and CH tests (`test_be_ch.py`), which
+freeze to the same 2026-10-22 10:00. Energy-Charts answered HTTP 503 that day, so the prices
+come from the SMARD weekly file of 2026-10-19 (series 4996 and 259), whose values equal
+Energy-Charts' on the quarter hours compared.
+
+| File | Request | Content |
+|---|---|---|
+| `energy_charts_price_{be,ch}_tomorrow.json` | `GET https://www.smard.de/app/chart_data/<id>/DE/<id>_DE_quarterhour_1792360800000.json` | the first 480 quarter hours, 2026-10-19 00:00 to 2026-10-23 23:45 local, **rewritten** in Energy-Charts' response format |
+| `energy_charts_price_{be,ch}.json` | same | the same without the 96 slots of 2026-10-23: 384 slots |
+| `open_meteo_be_s.json`, `open_meteo_ch_{s,n}.json` | `GET https://api.open-meteo.com/v1/forecast` with the point set, `start_date=2026-10-22`, `end_date=2026-10-29` | unchanged responses: 6, 3 and 2 location documents |
+| `open_meteo_prev_be_s.json`, `open_meteo_prev_ch_{s,n}.json` | `GET https://previous-runs-api.open-meteo.com/v1/forecast` with the point set, `start_date=2026-10-01`, `end_date=2026-10-22` | unchanged responses |
+
+The point sets of DE-LU points are served from the DE-LU recordings, as for DK.
+
 ## Model
 
 `model/de_lu.json.gz` and `model/de_lu.backfill.json.gz` are copies of the bundled model
@@ -184,3 +200,12 @@ the NO2 prices of `research/data/raw/prices/NO2` and the 12 NO2 weather points: 
 DE-LU-catalogue ones (`nb_no_south`, `nb_dk_west`, `nb_nl`, `north_sea`, `schleswig`) from
 `research/data/raw/weather`, the seven others from `research/data/zones/weather`, the same
 files the research run `pred_NO2_hydrel_600.pkl` read.
+
+`model/be.json.gz`, `model/ch.json.gz` and their backfill files are copies of the bundled models
+`be-2026-10` (a composite with the embedded `de_lu-2026-10`, as DK1) and `ch-2026-10` (DE-LU
+inputs, no parent), both with training cutoff 2026-10-01 and feature schema 2, trained on
+2026-12-26 with the commands above (`--zone BE` with `--parent-model` and
+`--parent-predictions`, `--zone CH` without). `<raw>` held the prices of `research/data/raw` and
+the weather of `research/data/raw/weather` and `research/data/zones/weather`. The predictions
+file came from retraining `de_lu-2026-10`; its model file again differed from the committed one
+in `created` only.

@@ -14,7 +14,7 @@ Every label sits in the table `T` at the top of each card's first filter.
 Below, labels are given in English with the German one in parentheses.
 
 The cards are written for the zone DE-LU. For another zone, replace every
-`de_lu` in the YAML with the zone's id: `nl`, `dk1`, `dk2` or `no2` (as in
+`de_lu` in the YAML with the zone's id: `nl`, `dk1`, `dk2`, `no2`, `be` or `ch` (as in
 `sensor.spot_forecast_nl_price` and `spot_forecast:nl_price`). Prices stay in
 EUR, as the integration reports them for every zone.
 

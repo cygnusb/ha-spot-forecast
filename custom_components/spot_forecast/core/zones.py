@@ -64,6 +64,18 @@ POINTS: dict[str, tuple[Point, tuple[str, ...]]] = {
     "no1_hallingdal": ((60.60, 9.00), N_VARS),
     "no5_bergen": ((60.40, 5.30), N_VARS),
     "no1_oslo": ((59.90, 10.80), N_VARS),
+    # BE
+    "be_offshore": ((51.60, 2.90), S_VARS),  # offshore wind
+    "be_flanders": ((51.10, 3.70), S_VARS),  # onshore wind + solar
+    "be_antwerp": ((51.20, 4.80), S_VARS),  # demand + solar
+    "be_wallonia": ((50.30, 5.00), S_VARS),  # onshore wind + solar
+    # CH
+    "ch_mittelland": ((47.30, 7.90), S_VARS),  # demand + solar
+    "ch_geneva": ((46.40, 6.50), S_VARS),  # demand + solar
+    "ch_ticino": ((46.20, 8.90), N_VARS),  # hydro
+    "ch_graubuenden": ((46.60, 9.60), N_VARS),  # hydro
+    # neighbour of CH
+    "it_milan": ((45.40, 9.20), S_VARS),  # demand + solar
 }
 """Every weather point with its coordinates and its one variable set.
 
@@ -283,7 +295,51 @@ NO2 = Zone(
     price_attribution=_SMARD,
 )  # fmt: skip
 
-ZONES: dict[str, Zone] = {z.code: z for z in (DE_LU, NL, DK1, DK2, NO2)}
+# research/zones/zonecfg.py ZONES["BE"], with the inputs and the blend of DK1 and DK2
+BE = Zone(
+    code="BE",
+    name="Belgium",
+    tz="Europe/Brussels",
+    country="BE",
+    layout="generic",
+    default_vat=6.0,  # the rate of household electricity; the standard rate is 21
+    own=("nb_be", "be_offshore", "be_flanders", "be_antwerp", "be_wallonia"),
+    nb=("nb_nl", "nl_borssele", "nl_brabant", "nb_fr_north", "nb_fr_south", "nrw", "north_sea"),
+    wind=("be_offshore", "be_flanders", "be_antwerp", "be_wallonia"),
+    solar=("be_flanders", "be_antwerp", "be_wallonia"),
+    nb_wind=("nb_nl", "nl_borssele", "nb_fr_north", "north_sea"),
+    nb_hydro=("nb_fr_south",),
+    raw_extra=_DE_LU_RAW,
+    de_extra=True,
+    price_inputs=("DE-LU",),
+    parent="DE-LU",
+    blend=0.5,
+    price_attribution=_SMARD,
+)  # fmt: skip
+
+# research/zones/zonecfg.py ZONES["CH"], with the DE-LU inputs but without the blend: the DE-LU
+# forecast is about 1.9 ct too low for CH
+CH = Zone(
+    code="CH",
+    name="Switzerland",
+    tz="Europe/Zurich",
+    country="CH",
+    layout="generic",
+    default_vat=8.1,
+    own=("nb_alps_ch", "ch_mittelland", "ch_geneva", "ch_ticino", "ch_graubuenden"),
+    nb=("bawue", "bayern", "nb_fr_north", "nb_fr_south", "nb_alps_at", "it_milan"),
+    wind=("ch_mittelland", "ch_geneva"),
+    solar=("ch_mittelland", "ch_geneva"),
+    hydro=("nb_alps_ch", "ch_ticino", "ch_graubuenden"),
+    nb_wind=("bawue", "bayern", "nb_fr_north"),
+    nb_hydro=("nb_alps_at", "nb_fr_south"),
+    raw_extra=_DE_LU_RAW,
+    de_extra=True,
+    price_inputs=("DE-LU",),
+    price_attribution=_SMARD,
+)  # fmt: skip
+
+ZONES: dict[str, Zone] = {z.code: z for z in (DE_LU, NL, DK1, DK2, NO2, BE, CH)}
 """Supported zones by code; the first is the config flow's default."""
 
 

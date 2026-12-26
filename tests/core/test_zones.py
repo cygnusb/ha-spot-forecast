@@ -1,6 +1,9 @@
+from pathlib import Path
+import runpy
+
 import pytest
 
-from core.zones import DE_LU, DK1, DK2, NL, NO2, POINTS, ZONES, point_vars, zone_by_slug
+from core.zones import BE, CH, DE_LU, DK1, DK2, NL, NO2, POINTS, ZONES, point_vars, zone_by_slug
 
 DE_VARS = ("wind_speed_100m", "shortwave_radiation", "temperature_2m", "cloud_cover")
 NB_VARS = ("wind_speed_100m", "shortwave_radiation", "temperature_2m", "precipitation")
@@ -80,7 +83,10 @@ def test_nl_matches_research():
 
 
 def test_zone_registry_and_slug():
-    assert ZONES == {"DE-LU": DE_LU, "NL": NL, "DK1": DK1, "DK2": DK2, "NO2": NO2}
+    assert list(ZONES.items()) == [
+        ("DE-LU", DE_LU), ("NL", NL), ("DK1", DK1), ("DK2", DK2), ("NO2", NO2), ("BE", BE),
+        ("CH", CH),
+    ]  # fmt: skip
     assert next(iter(ZONES)) == "DE-LU"  # the config flow's default
     assert (DE_LU.slug, NL.slug, DK1.slug, DK2.slug) == ("de_lu", "nl", "dk1", "dk2")
     assert zone_by_slug("nl") is NL and zone_by_slug("de_lu") is DE_LU
@@ -98,6 +104,8 @@ def test_names_and_vat_defaults():
     assert (DK1.name, DK1.default_vat, DK1.country) == ("Denmark West", 25.0, "DK")
     assert (DK2.name, DK2.default_vat, DK2.country) == ("Denmark East", 25.0, "DK")
     assert (NO2.name, NO2.default_vat, NO2.country) == ("Southern Norway", 25.0, "NO")
+    assert (BE.name, BE.default_vat, BE.country) == ("Belgium", 6.0, "BE")
+    assert (CH.name, CH.default_vat, CH.country) == ("Switzerland", 8.1, "CH")
 
 
 def test_dk1_matches_research():
@@ -219,7 +227,7 @@ def test_hydro_points_are_the_hydro_then_the_neighbour_hydro_points():
     assert DK1.hydro_points == ("nb_no_south", "no2_sirdal")
 
 
-@pytest.mark.parametrize("zone", [DE_LU, NL, DK1, DK2], ids=lambda z: z.code)
+@pytest.mark.parametrize("zone", [DE_LU, NL, DK1, DK2, BE, CH], ids=lambda z: z.code)
 def test_other_zones_keep_doy_and_no_hydro_features(zone):
     assert (zone.hydro_extra, zone.doy) == (False, True)
 
@@ -246,3 +254,28 @@ def test_no2_point_sets_group_by_variable_set():
           "no1_oslo", "no1_hallingdal"], N_VARS),
         (["north_sea", "schleswig"], DE_VARS),
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize("zone", [BE, CH], ids=lambda z: z.code)
+def test_be_and_ch_match_the_study(zone):
+    """research/zones/zonecfg.py, every role and new point, read without its imports of data."""
+    path = Path(__file__).parents[2] / "research" / "zones" / "zonecfg.py"
+    study = runpy.run_path(str(path))
+    cfg = study["ZONES"][zone.code]
+    assert (zone.tz, zone.country, zone.own, zone.nb) == (cfg.tz, cfg.country, cfg.points, cfg.nb)
+    for role in ("wind", "solar", "hydro", "nb_wind", "nb_hydro"):
+        assert getattr(zone, role) == getattr(cfg, role)
+    for p in set(zone.own + zone.nb) & set(study["NEW_POINTS"]):
+        assert POINTS[p] == study["NEW_POINTS"][p][:2]
+
+
+def test_be_and_ch_inputs_and_parent():
+    """DE-LU inputs for both; only BE blends with the DE-LU model."""
+    for zone in (BE, CH):
+        assert zone.raw_extra == DE_LU.own and zone.de_extra
+        assert zone.price_inputs == ("DE-LU",)
+        assert (zone.hydro_extra, zone.doy) == (False, True)
+    assert (BE.parent, BE.blend) == ("DE-LU", 0.5)
+    assert (CH.parent, CH.blend) == (None, 1.0)
+    assert set(DE_LU.own + DE_LU.nb) <= {p for group, _ in BE.point_sets() for p in group}
+    assert {p for group, _ in CH.point_sets() for p in group} == set(CH.own + CH.nb + DE_LU.own)

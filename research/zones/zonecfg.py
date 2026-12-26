@@ -75,6 +75,17 @@ NEW_POINTS: dict[str, tuple[tuple[float, float], tuple[str, ...], int]] = {
     "no1_hallingdal": ((60.60, 9.00), N_VARS, 1),
     "no5_bergen": ((60.40, 5.30), N_VARS, 1),
     "no1_oslo": ((59.90, 10.80), N_VARS, 1),
+    # BE
+    "be_offshore": ((51.60, 2.90), S_VARS, 1),  # offshore wind
+    "be_flanders": ((51.10, 3.70), S_VARS, 1),  # onshore wind + solar
+    "be_antwerp": ((51.20, 4.80), S_VARS, 1),  # demand + solar
+    "be_wallonia": ((50.30, 5.00), S_VARS, 1),  # onshore wind + solar
+    # CH
+    "ch_mittelland": ((47.30, 7.90), S_VARS, 1),  # demand + solar
+    "ch_geneva": ((46.40, 6.50), S_VARS, 1),  # demand + solar
+    "it_milan": ((45.40, 9.20), S_VARS, 1),  # neighbour: demand + solar
+    "ch_ticino": ((46.20, 8.90), N_VARS, 1),  # hydro
+    "ch_graubuenden": ((46.60, 9.60), N_VARS, 1),  # hydro
     # tier 2
     "se3_vasteras": ((59.60, 16.50), N_VARS, 2),
     "se3_varmland": ((59.60, 13.40), N_VARS, 2),
@@ -194,6 +205,26 @@ ZONES = {
             "no1_hallingdal"),
         nb_wind=("nb_dk_west", "north_sea", "schleswig", "nb_nl"),
         nb_hydro=("no5_sogn", "no1_hallingdal", "no5_bergen"),
+    ),
+    "BE": ZoneCfg(
+        "BE", "Europe/Brussels", "BE",
+        points=("nb_be", "be_offshore", "be_flanders", "be_antwerp", "be_wallonia"),
+        wind=("be_offshore", "be_flanders", "be_antwerp", "be_wallonia"),
+        solar=("be_flanders", "be_antwerp", "be_wallonia"),
+        hydro=(),
+        nb=("nb_nl", "nl_borssele", "nl_brabant", "nb_fr_north", "nb_fr_south", "nrw", "north_sea"),
+        nb_wind=("nb_nl", "nl_borssele", "nb_fr_north", "north_sea"),
+        nb_hydro=("nb_fr_south",),
+    ),
+    "CH": ZoneCfg(
+        "CH", "Europe/Zurich", "CH",
+        points=("nb_alps_ch", "ch_mittelland", "ch_geneva", "ch_ticino", "ch_graubuenden"),
+        wind=("ch_mittelland", "ch_geneva"),
+        solar=("ch_mittelland", "ch_geneva"),
+        hydro=("nb_alps_ch", "ch_ticino", "ch_graubuenden"),
+        nb=("bawue", "bayern", "nb_fr_north", "nb_fr_south", "nb_alps_at", "it_milan"),
+        nb_wind=("bawue", "bayern", "nb_fr_north"),
+        nb_hydro=("nb_alps_at", "nb_fr_south"),
     ),
     "SE3": ZoneCfg(
         "SE3", "Europe/Stockholm", "SE",

@@ -19,7 +19,7 @@ from ..core.zones import ZONES
 from .http import RunBlocking, SourceError, decode_json, get_body
 
 BASE_URL = "https://www.smard.de/app/chart_data"
-SMARD_IDS = {"DE-LU": 4169, "NL": 256, "DK1": 252, "DK2": 253, "NO2": 4997}
+SMARD_IDS = {"DE-LU": 4169, "NL": 256, "DK1": 252, "DK2": 253, "NO2": 4997, "BE": 4996, "CH": 259}
 """SMARD's series ("filter") of the day-ahead price, by zone code."""
 
 

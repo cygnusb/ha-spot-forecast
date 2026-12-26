@@ -183,6 +183,47 @@ ahead. Fewer negative hours are covered by a P10 below zero (67 %) than in the o
 since October 2025 fewer than 1 % of NO2's hours were negative, at −0.3 ct/kWh on average
 (NL: 5 %, at −1.6 ct/kWh).
 
+## Belgium (BE)
+
+The report of the bundled BE model, `be-2026-10`, with the same cutoff, walk-forward window and
+monthly refit as DE-LU's. It is the [blend of its own model and the DE-LU
+model](model.md#be-blended-with-de-lu), and every figure is the blend's. MAE in ct/kWh, April
+2025 to September 2026, and for the last three months (July to September 2026):
+
+| Horizon | MAE | MAE last three months | Naive MAE | Skill | Above peak risk | P10 below 0 in negative hours |
+|---|---|---|---|---|---|---|
+| D+1 | 1.70 | 2.21 | 3.11 | 45% | 12% | 89% |
+| D+2 | 1.78 | 2.27 | 3.11 | 43% | 12% | 88% |
+| D+3 | 1.87 | 2.41 | 3.11 | 40% | 12% | 92% |
+| D+4 | 2.00 | 2.66 | 3.11 | 36% | 12% | 90% |
+| D+5 | 2.20 | 2.90 | 3.11 | 29% | 12% | 86% |
+| D+6 | 2.30 | 2.98 | 3.11 | 26% | 13% | 87% |
+
+Over all horizons the blend has an MAE of 1.97 ct; its own model alone would have 2.02, the
+DE-LU model 2.17. Peaks come out too low as for DE-LU: in the hours above BE's peak threshold
+of 20.4 ct/kWh on average 6.0 ct one day ahead and 7.6 ct six days ahead.
+
+## Switzerland (CH)
+
+The report of the bundled CH model, `ch-2026-10`, with the same cutoff, walk-forward window and
+monthly refit as DE-LU's. CH has [its own model with DE-LU
+inputs](model.md#ch-own-model-with-de-lu-inputs), without a blend. MAE in ct/kWh, April 2025 to
+September 2026, and for the last three months (July to September 2026):
+
+| Horizon | MAE | MAE last three months | Naive MAE | Skill | Above peak risk | P10 below 0 in negative hours |
+|---|---|---|---|---|---|---|
+| D+1 | 1.35 | 1.65 | 2.13 | 37% | 12% | 82% |
+| D+2 | 1.44 | 1.74 | 2.14 | 33% | 12% | 83% |
+| D+3 | 1.49 | 1.80 | 2.14 | 30% | 12% | 84% |
+| D+4 | 1.56 | 1.88 | 2.14 | 27% | 13% | 83% |
+| D+5 | 1.67 | 2.02 | 2.13 | 22% | 13% | 82% |
+| D+6 | 1.75 | 2.09 | 2.13 | 18% | 13% | 79% |
+
+Swiss prices move less from one week to the next than DE-LU's (naive MAE 2.13 against 3.39 ct),
+so the lowest error of all zones, 1.54 ct over all horizons, is a skill of only 28 %. In the
+hours above CH's peak threshold of 20.0 ct/kWh the forecast is on average 3.0 ct too low one day
+ahead and 4.3 ct six days ahead.
+
 ## On your install
 
 `sensor.spot_forecast_de_lu_forecast_error` shows the mean absolute error of

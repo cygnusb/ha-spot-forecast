@@ -14,7 +14,7 @@ pytest.importorskip("pandas")
 pytest.importorskip("sklearn")
 from core.features import feature_names
 from core.model import load_model
-from core.zones import DE_LU, NL, NO2
+from core.zones import CH, DE_LU, NL, NO2
 from training.dataset import build_dataset, load_raw
 from training.fetch import month_chunks
 from training.train import build_training_data
@@ -125,3 +125,19 @@ def test_no2_dataset_takes_the_hydro_history_from_the_offset_2_weather(tmp_path)
     # an early anchor: its 90 days start before June, the sums cover the data there is
     early = ds.X[np.flatnonzero(ds.anchor == date(2026, 7, 5))[0]]
     assert 0 < early[c["hyd_precip_past90"]] < row[c["hyd_precip_past90"]]
+
+
+def test_ch_dataset_reads_de_lu_prices_without_parent_rows(tmp_path):
+    root = _raw_dir(tmp_path, CH)
+    source = root / "prices" / "CH" / "2026-06_6m.json"
+    doc = json.loads(source.read_text())
+    (root / "prices" / "DE-LU").mkdir()
+    (root / "prices" / "DE-LU" / source.name).write_text(
+        json.dumps({**doc, "price": [p - 10 for p in doc["price"]]})
+    )
+    raw = load_raw(root, CH)
+    assert list(raw.extra_prices) == ["DE-LU"]
+    ds = build_dataset(raw, date(2026, 7, 10), date(2026, 7, 11))
+    assert ds.X.shape == (2 * 6 * 24, len(feature_names(CH))) and ds.X_parent is None
+    column = ds.X[:, feature_names(CH).index("de_D_mean")]
+    assert np.isfinite(column).all() and (column < 0).all()  # relative to CH's own level

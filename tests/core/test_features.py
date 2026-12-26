@@ -20,7 +20,7 @@ from core.features import (
     feature_names,
     hydro_history_gaps,
 )
-from core.zones import DE_LU, DK1, DK2, NL, NO2, point_vars
+from core.zones import BE, CH, DE_LU, DK1, DK2, NL, NO2, point_vars
 
 GOLDEN_ANCHORS = [
     date(2025, 6, 15),
@@ -549,7 +549,7 @@ def test_dk_de_extra_aggregates_on_synthetic_inputs():
     assert fm.X[fm.h == 1, c["de_solar_est_mean"]].max() > 0  # June daylight
 
 
-@pytest.fixture(scope="module", params=["DK1", "DK2"])
+@pytest.fixture(scope="module", params=["DK1", "DK2", "BE", "CH"])
 def research_dk(request):
     """research/zones genfeat and bt with variant "desetp" of the zone, and its real inputs."""
     if not (RESEARCH / "data" / "zones" / "weather").exists():
@@ -575,7 +575,7 @@ def research_dk(request):
         genfeat=genfeat,
         bt=bt,
         cfg=cfg,
-        zone={"DK1": DK1, "DK2": DK2}[code],
+        zone={"DK1": DK1, "DK2": DK2, "BE": BE, "CH": CH}[code],
         prices=genfeat.load_prices(code),
         weather=genfeat.load_weather(cfg, de_extra=True),
         de=(dp, genfeat.daily_stats(dp, berlin)),

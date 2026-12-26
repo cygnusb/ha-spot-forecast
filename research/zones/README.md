@@ -70,3 +70,20 @@ issue days 2025-04-01 … 2026-09-30): 1.69 ct, skill 0.25, P90 exceedance 12 %.
 above with targets up to 2026-09-30 (52,056): 1.77 ct, skill 0.28, bias −0.48, against 1.75 /
 0.29 / −0.45 for `pred_NO2_hydrel_600.pkl` on the same rows (wall-clock lags, no early
 stopping).
+
+### BE and CH (adopted 2026-12)
+
+Production setting (monthly refit, 600 iterations), issue days from 2025-10-01, 55,080 rows, MAE
+ct/kWh over all horizons. `rel` for BE is the generic layout, `hydrel` for CH adds the hydro
+features of NO2; `desetprel` is the generic layout with the DE-LU inputs, "+ DE" the 50/50 blend
+with the DE-LU forecast.
+
+| zone | `rel` / `hydrel` | `desetprel` | `rel` / `hydrel` + DE | `desetprel` + DE | adopted |
+|---|---|---|---|---|---|
+| BE | 2.27 | 2.18 | 2.14 | **2.13** | `desetprel` + DE |
+| CH | 1.70 | **1.59** | 1.96 | 1.97 | `desetprel` |
+
+The DE-LU forecast has a bias of -1.91 ct for CH, so blending makes CH worse. Prices of both
+zones are CC BY 4.0 (Bundesnetzagentur | SMARD.de) in the Energy-Charts responses. SMARD series:
+BE 4996, CH 259, equal to the Energy-Charts prices on every shared quarter hour that was
+checked (BE 10,713, CH 3,939).
