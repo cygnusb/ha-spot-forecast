@@ -6,7 +6,10 @@ import json
 import pytest
 
 pytest.importorskip("requests")
-from core.zones import DE_LU, NL
+import requests
+
+from core.ingest import parse_energy_charts
+from core.zones import CH, DE_LU, NL, SMARD_IDS
 from training import fetch
 from training.fetch import _is_complete, month_chunks
 
@@ -208,3 +211,82 @@ def test_zones_option():
     assert fetch._zones("NL,DE-LU,NL") == [NL, DE_LU]
     with pytest.raises(Exception, match="unknown zones"):
         fetch._zones("NL,AT")
+
+
+DOWN = requests.HTTPError("503 Server Error")
+WEEK_1, WEEK_2 = (int(datetime(2026, 8, d, 22, tzinfo=UTC).timestamp()) for d in (23, 30))
+
+
+def _outage(calls: list[str]):
+    """``_get`` with Energy-Charts down and SMARD serving two weeks of quarter hours."""
+
+    def fake_get(url, params, retries=8):
+        calls.append(url)
+        if "energy-charts" in url:
+            raise DOWN
+        if url.endswith("index_quarterhour.json"):
+            return {"timestamps": [(WEEK_1 - 7 * 86400) * 1000, WEEK_1 * 1000, WEEK_2 * 1000]}
+        week = int(url.rsplit("_", 1)[-1].removesuffix(".json")) // 1000
+        rows = [[(week + i * 900) * 1000, float(i)] for i in range(7 * 96)]
+        rows[-1][1] = None  # not published yet
+        return {"series": rows}
+
+    return fake_get
+
+
+def test_prices_come_from_smard_while_energy_charts_is_down(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(fetch, "_get", _outage(calls))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fetch, "fetch_weather", lambda *a, **k: None)
+    for zone in (
+        NL,
+        CH,
+        DE_LU,
+    ):  # CH reads DE-LU's prices; 2024 to June 2026 is cached, the open chunk is not
+        out = tmp_path / "prices" / zone.code
+        out.mkdir(parents=True)
+        for a, b in month_chunks(date(2024, 1, 21), date(2026, 6, 30), months=6):
+            _write(out / f"{a:%Y-%m}_6m.json",
+                   _price_doc(a, datetime(b.year, b.month, b.day, 23, tzinfo=UTC)))  # fmt: skip
+    fetch.fetch_all(tmp_path, date(2026, 9, 5), [NL, CH])
+    # Energy-Charts is asked once, not for every chunk and zone
+    assert sum("energy-charts" in c for c in calls) == 1
+    for zone in (NL, CH, DE_LU):
+        doc = json.loads((tmp_path / "prices" / zone.code / "2026-07_6m.json").read_text())
+        assert parse_energy_charts(doc)[0].start == datetime(2026, 8, 16, 22, tzinfo=UTC)
+        assert len(doc["price"]) == len(doc["unix_seconds"]) and None not in doc["price"]
+        assert doc["unix_seconds"] == sorted(set(doc["unix_seconds"]))
+        # up to the end of the last UTC day, the file of the week after not read into
+        assert doc["unix_seconds"][-1] == int(datetime(2026, 9, 5, 23, 45, tzinfo=UTC).timestamp())
+        assert f"/{SMARD_IDS[zone.code]}/DE/" in " ".join(calls)
+
+
+def test_smard_without_prices_for_a_chunk_is_an_error(monkeypatch):
+    monkeypatch.setattr(fetch, "_get", _outage([]))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="SMARD has no NL prices for 2026-01-01 to 2026-01-31"):
+        fetch._smard_prices(NL, date(2026, 1, 1), date(2026, 1, 31))
+
+
+def test_installed_capacity_survives_an_outage_only_with_a_file(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(fetch, "_get", _outage(calls))
+    with pytest.raises(requests.HTTPError):
+        fetch.fetch_installed(tmp_path)
+    path = tmp_path / "installed_power.json"
+    path.write_text('{"time": ["11.2026"]}')
+    assert fetch.fetch_installed(tmp_path) is False
+    assert path.read_text() == '{"time": ["11.2026"]}'
+
+    # and the prices then skip Energy-Charts at once
+    calls.clear()
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fetch, "fetch_weather", lambda *a, **k: None)
+    out = tmp_path / "prices" / "DE-LU"
+    out.mkdir(parents=True)
+    for a, b in month_chunks(date(2024, 1, 21), date(2026, 6, 30), months=6):
+        _write(out / f"{a:%Y-%m}_6m.json",
+               _price_doc(a, datetime(b.year, b.month, b.day, 23, tzinfo=UTC)))  # fmt: skip
+    fetch.fetch_all(tmp_path, date(2026, 9, 5), [DE_LU])
+    assert [c.rsplit("/", 1)[-1] for c in calls if "energy-charts" in c] == ["installed_power"]
