@@ -108,7 +108,9 @@ jobs:
           - label: latest
             python: "3.14"
             phcc: pytest-homeassistant-custom-component
-            extra: ""
+            # PHCC patches habluetooth.util.recover_adapter, which version 10 no longer has.
+            # Home Assistant 2026.10 to 2026.12 pin 7.x, which pip does not see here.
+            extra: "habluetooth<8"
             # Only this entry is supposed to be current; the floor is old on
             # purpose and must not be compared against PyPI.
             check_latest: true
@@ -118,7 +120,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install the pinned Home Assistant core and the integration's requirements
-        # EXTRA is a space-separated list, empty for most entries. numpy is the
+        # EXTRA is a space-separated list. numpy is the
         # manifest's requirement, which PHCC does not pull in. No frontend
         # package: unlike SBP, the integration does not depend on `frontend`.
         run: |
