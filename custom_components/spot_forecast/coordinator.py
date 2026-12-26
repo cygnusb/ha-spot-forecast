@@ -41,9 +41,9 @@ from .core.output import prices_attribute
 from .core.schedule import choose_anchor, is_expired, is_stale, next_run
 from .core.zones import ZONES, Zone
 from .issues import async_check_model_age, async_delete_model_issue
-from .sources.energy_charts import fetch_price_inputs, fetch_prices
 from .sources.http import SourceError
 from .sources.open_meteo import check_hydro_history, fetch_forecast, fetch_hydro_history
+from .sources.prices import fetch_price_inputs, fetch_prices
 from .store import ForecastStore, StoredState
 
 UNLOAD_WAIT = 10  # seconds a run in flight may take to finish during unload

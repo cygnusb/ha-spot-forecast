@@ -17,7 +17,7 @@ right after them. The anchor is in the sensor's `anchor_day` attribute.
 
 | What | Source | When |
 |---|---|---|
-| Day-ahead prices of the zone, the last 40 days | [Energy-Charts](https://www.energy-charts.info/) `/price?bzn=DE-LU` (or `NL`, `DK1`, `DK2`, `NO2`; DK1 and DK2 also read DE-LU's) | every run, one request (DK: two, one after the other) |
+| Day-ahead prices of the zone, the last 40 days | [Energy-Charts](https://www.energy-charts.info/) `/price?bzn=DE-LU` (or `NL`, `DK1`, `DK2`, `NO2`; DK1 and DK2 also read DE-LU's); while it fails, the same data from [SMARD](https://www.smard.de/) | every run, one request (DK: two, one after the other) |
 | Weather forecast, hourly, 8 days, ECMWF IFS 0.25° | [Open-Meteo](https://open-meteo.com/), one multi-location request per set of points with the same variables (DE-LU: German points, neighbour points; NL, NO2: three; DK1, DK2: four) | every run |
 | NO2 only: precipitation and temperature of the hydro points, the last 92 days | Open-Meteo previous runs, the forecasts issued two days before each hour | every run, one request |
 | Installed wind and solar capacity (DE-LU) | the model file (last training value) | |
