@@ -215,7 +215,7 @@ instance language.
 An entry of `prices`:
 
 ```json
-{"time": "2026-10-17T18:00:00+02:00", "price": 0.2134, "p90": 0.3812, "p10": 0.142, "source": "forecast", "h": 2}
+{"time": "2026-10-17T18:00:00+02:00", "end": "2026-10-17T19:00:00+02:00", "price": 0.2134, "p90": 0.3812, "p10": 0.142, "source": "forecast", "h": 2}
 ```
 
 Known slots (`source: market`) keep their native resolution (15 minutes since

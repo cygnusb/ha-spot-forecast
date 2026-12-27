@@ -31,12 +31,13 @@ other integrations can rely on them: a German instance also gets
 An entry of `prices`:
 
 ```json
-{"time": "2026-10-17T18:00:00+02:00", "price": 0.2134, "p90": 0.3812, "p10": 0.142, "source": "forecast", "h": 2}
+{"time": "2026-10-17T18:00:00+02:00", "end": "2026-10-17T19:00:00+02:00", "price": 0.2134, "p90": 0.3812, "p10": 0.142, "source": "forecast", "h": 2}
 ```
 
 | Key | On | Meaning |
 |---|---|---|
-| `time` | every entry | Slot start, local time with offset. The slot ends where the next one starts. |
+| `time` | every entry | Slot start, local time with offset. |
+| `end` | every entry | Slot end, in the same format: 15 minutes or an hour after `time`. |
 | `price` | every entry | Known price (`market`) or expected price, the median forecast (`forecast`). |
 | `source` | every entry | `market` for a published price, `forecast` for a forecast hour. |
 | `p90` | forecast | Peak risk: a price this high or higher is expected in about 1 hour in 10. Never below `price`. |
