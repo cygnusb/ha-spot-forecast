@@ -15,7 +15,7 @@ from .forecast import Slot, low_price, peak_risk
 from .ingest import MarketSlot
 
 _DECIMALS = 5
-_MAX_SLOT = timedelta(hours=1)  # longest entry; caps the length across gaps in the list
+_FORECAST_SLOT = timedelta(hours=1)
 
 
 def _eur_kwh(eur_mwh: float) -> float:
@@ -32,8 +32,8 @@ def prices_attribute(
 ) -> list[dict]:
     """Market slots from ``start`` at native resolution, then valid forecast hours after them.
 
-    ``time`` is ISO in market-local time with offset, so the two 02:00 of a
-    fall-back day differ by offset. Uniqueness is by instant.
+    ``time`` and ``end`` are ISO in market-local time with offset, so the two 02:00 of
+    a fall-back day differ by offset. Uniqueness is by instant.
     """
     by_instant: dict[datetime, dict] = {}
     market_end = None
@@ -44,6 +44,7 @@ def prices_attribute(
             continue
         by_instant[m.start] = {
             "time": m.start.astimezone(zone).isoformat(),
+            "end": m.end.astimezone(zone).isoformat(),
             "price": _eur_kwh(m.price),
             "source": "market",
         }
@@ -52,8 +53,10 @@ def prices_attribute(
             continue
         if market_end is not None and s.time < market_end:
             continue
+        end = s.time.astimezone(UTC) + _FORECAST_SLOT  # in UTC: a local hour can be skipped
         by_instant[s.time] = {
             "time": s.time.astimezone(zone).isoformat(),
+            "end": end.astimezone(zone).isoformat(),
             "price": _eur_kwh(s.median),
             "source": "forecast",
             "p90": _eur_kwh(peak_risk(s, p90_off[s.h])),
@@ -87,20 +90,9 @@ def current_price(market: Sequence[MarketSlot], now: datetime) -> float | None:
     return None
 
 
-def _as_utc_delta(a: datetime, b: datetime) -> timedelta:
-    # Subtracting aware datetimes sharing one tzinfo ignores DST; go through UTC.
-    return a.astimezone(UTC) - b.astimezone(UTC)
-
-
-def _lengths(entries: list[dict]) -> list[tuple[datetime, timedelta]]:
-    starts = [datetime.fromisoformat(e["time"]) for e in entries]
-    out: list[tuple[datetime, timedelta]] = []
-    for i, s in enumerate(starts):
-        if i + 1 < len(starts):
-            out.append((s, min(_as_utc_delta(starts[i + 1], s), _MAX_SLOT)))
-        else:
-            out.append((s, out[-1][1] if out else timedelta(hours=1)))
-    return out
+def _span(entry: dict) -> tuple[datetime, datetime]:
+    """Start and end of an entry; parsed, they have fixed offsets, so they subtract right."""
+    return datetime.fromisoformat(entry["time"]), datetime.fromisoformat(entry["end"])
 
 
 def flag_window(
@@ -112,16 +104,18 @@ def flag_window(
     threshold: float,
     above: bool,
 ) -> tuple[list[dict], bool]:
-    """Entries in [now - own length, now + hours) whose value crosses ``threshold`` (EUR/kWh).
+    """Entries that end after ``now`` and start before ``now`` + ``hours``, and whose value
+    crosses ``threshold`` (EUR/kWh).
 
     Market entries compare ``price``, forecast entries compare ``entry[key]``.
     ``above`` flags value >= threshold, otherwise value < threshold. Returns the
     flagged entries in time order and ``certain`` (any flagged entry is market).
     """
-    end = now + timedelta(hours=hours)
+    until = now + timedelta(hours=hours)
     flagged: list[dict] = []
-    for entry, (start, length) in zip(entries, _lengths(entries), strict=True):
-        if start + length <= now or start >= end:
+    for entry in entries:
+        start, end = _span(entry)
+        if end <= now or start >= until:
             continue
         value = entry["price"] if entry["source"] == "market" else entry[key]
         if (value >= threshold) if above else (value < threshold):
@@ -133,14 +127,14 @@ def flag_window(
 def day_summaries(entries: list[dict], zone: tzinfo, today: date, days: int = 7) -> list[dict]:
     """Per local day from ``today``: mean/min/max of ``price``, p90_max/p10_min, source.
 
-    ``mean`` is weighted by slot length (entry length = next start minus start, capped at 1 h),
-    so mixed 15-min/60-min days are not biased. ``p90_max``/``p10_min`` use
-    forecast entries only. Days without entries get None values.
+    ``mean`` is weighted by slot length, so mixed 15-min/60-min days are not biased.
+    ``p90_max``/``p10_min`` use forecast entries only. Days without entries get None values.
     """
     per_day: dict[date, list[tuple[dict, float]]] = {}
-    for entry, (start, length) in zip(entries, _lengths(entries), strict=True):
+    for entry in entries:
+        start, end = _span(entry)
         per_day.setdefault(start.astimezone(zone).date(), []).append(
-            (entry, length.total_seconds())
+            (entry, (end - start).total_seconds())
         )
     out = []
     for offset in range(days):

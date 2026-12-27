@@ -137,17 +137,20 @@ async def test_price_attribute_has_market_then_forecast_and_sbp_keys(
     assert times[0] == datetime(2026, 10, 22, tzinfo=BERLIN)
     assert prices[0]["time"] == "2026-10-22T00:00:00+02:00"
     assert times == sorted(times) and len(set(times)) == len(times)
+    ends = [datetime.fromisoformat(e["end"]) for e in prices]
+    assert ends[:-1] == times[1:]  # nothing is missing here
+    assert ends[-1] == times[-1] + timedelta(hours=1)
     sources = [e["source"] for e in prices]
     n_market = sources.count("market")
     assert n_market == 96  # today's quarter hours
     assert sources == ["market"] * n_market + ["forecast"] * (len(prices) - n_market)
     first = prices[n_market]
     assert first["time"] == "2026-10-23T00:00:00+02:00"
-    assert set(first) == {"time", "price", "source", "p90", "p10", "h"}
+    assert set(first) == {"time", "end", "price", "source", "p90", "p10", "h"}
     assert first["h"] == 1
     assert first["p10"] <= first["price"] <= first["p90"]
     assert prices[-1]["h"] == 6
-    assert set(prices[0]) == {"time", "price", "source"}
+    assert set(prices[0]) == {"time", "end", "price", "source"}
 
 
 async def test_total_price_sensor_adds_vat_and_the_surcharge(
@@ -166,7 +169,7 @@ async def test_total_price_sensor_adds_vat_and_the_surcharge(
     assert [e["time"] for e in shifted] == [e["time"] for e in market]
     assert [e["price"] for e in shifted] == [round(e["price"] * 1.19 + 0.187, 5) for e in market]
     first_fc = next(e for e in shifted if e["source"] == "forecast")
-    assert set(first_fc) == {"time", "price", "source", "p90", "p10", "h"}
+    assert set(first_fc) == {"time", "end", "price", "source", "p90", "p10", "h"}
     # everything else stays on the market price
     assert float(price.state) == _market_price(recorded, T10)
 
@@ -298,6 +301,7 @@ async def test_peak_and_negative_binary_sensors(
     assert negative.attributes["threshold"] == 0.0
     assert negative.attributes["slots"][0] == {
         "time": "2026-10-22T13:15:00+02:00",
+        "end": "2026-10-22T13:30:00+02:00",
         "price": -0.005,
         "source": "market",
     }

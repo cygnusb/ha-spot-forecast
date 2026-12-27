@@ -45,8 +45,8 @@ def _forecast(start_utc, count, valid=True, median=60.0):
     ]
 
 
-def _instants(entries):
-    return [datetime.fromisoformat(e["time"]).astimezone(UTC) for e in entries]
+def _instants(entries, key="time"):
+    return [datetime.fromisoformat(e[key]).astimezone(UTC) for e in entries]
 
 
 def test_prices_attribute_market_then_forecast_no_gap_no_overlap():
@@ -63,7 +63,15 @@ def test_prices_attribute_market_then_forecast_no_gap_no_overlap():
     f = out[48]
     assert f["price"] == 0.06
     assert f["p90"] == 0.09 and f["p10"] == 0.03 and f["h"] == 1
-    assert out[0] == {"time": "2026-03-10T00:00:00+01:00", "price": 0.05, "source": "market"}
+    assert out[0] == {
+        "time": "2026-03-10T00:00:00+01:00",
+        "end": "2026-03-10T00:15:00+01:00",
+        "price": 0.05,
+        "source": "market",
+    }
+    ends = _instants(out, "end")
+    assert ends[:-1] == inst[1:]  # also from the last market slot to the first forecast hour
+    assert ends[-1] == inst[-1] + timedelta(hours=1)
 
 
 def test_prices_attribute_drops_market_before_start():
@@ -113,6 +121,38 @@ def test_prices_attribute_dst_fall_back_forecast():
     assert len(set(_instants(out))) == len(out)
 
 
+def test_prices_attribute_ends_across_the_clock_changes():
+    for day, local in (
+        # 02:00 to 03:00 is skipped in March, and comes twice in October
+        (_local_midnight(2026, 3, 29), ["01:00:00+01:00", "03:00:00+02:00", "04:00:00+02:00"]),
+        (_local_midnight(2026, 10, 25), ["02:00:00+02:00", "02:00:00+01:00", "03:00:00+01:00"]),
+    ):
+        first = datetime.fromisoformat(f"{day.date()}T{local[0]}").astimezone(UTC)
+        for slots in ((_market(first, 2, minutes=60), []), ([], _forecast(first, 2))):
+            out = prices_attribute(*slots, P90, P10, BERLIN, day)
+            assert [e["time"][11:] for e in out] == local[:2]
+            assert [e["end"][11:] for e in out] == local[1:]
+    # the hour is added in UTC, whatever zone the start is in
+    before = _forecast(datetime(2026, 3, 29, 1, tzinfo=BERLIN), 1)
+    out = prices_attribute([], before, P90, P10, BERLIN, _local_midnight(2026, 3, 29))
+    assert out[0]["end"] == "2026-03-29T03:00:00+02:00"
+
+
+def test_prices_attribute_ends_do_not_reach_over_a_gap():
+    m0 = datetime(2026, 3, 9, 23, tzinfo=UTC)
+    market = _market(m0, 4)
+    del market[1:3]
+    forecast = _forecast(m0 + timedelta(hours=2), 3)
+    del forecast[1]
+    out = prices_attribute(market, forecast, P90, P10, BERLIN, _local_midnight(2026, 3, 10))
+    assert [(e["time"][11:16], e["end"][11:16]) for e in out] == [
+        ("00:00", "00:15"),
+        ("00:45", "01:00"),
+        ("02:00", "03:00"),
+        ("04:00", "05:00"),
+    ]
+
+
 def test_prices_attribute_is_parsed_by_sbp_entsoe_adapter():
     m0 = datetime(2026, 3, 9, 23, tzinfo=UTC)
     market = _market(m0, 8)  # 2 h quarter-hourly
@@ -151,9 +191,8 @@ def test_with_surcharge_shifts_prices_and_bands_only():
     fc = total[-1]
     assert fc["p90"] == round(out[-1]["p90"] * 1.19 + 0.187, 5)
     assert fc["p10"] == round(out[-1]["p10"] * 1.19 + 0.187, 5)
-    assert {k: fc[k] for k in ("time", "source", "h")} == {
-        k: out[-1][k] for k in ("time", "source", "h")
-    }
+    unchanged = ("time", "end", "source", "h")
+    assert {k: fc[k] for k in unchanged} == {k: out[-1][k] for k in unchanged}
     # still the ENTSO-E format SBP reads
     attrs = {"prices": total, "unit": "EUR/kWh"}
     assert detect_adapter(attrs).name == "entsoe"
@@ -189,16 +228,17 @@ def test_current_price():
     assert current_price(market, m0 - timedelta(minutes=1)) is None
 
 
-def _e(local_iso, price, source="forecast", **extra):
-    return {"time": local_iso, "price": price, "source": source, **extra}
+def _e(local_iso, price, source="forecast", minutes=60, **extra):
+    end = datetime.fromisoformat(local_iso) + timedelta(minutes=minutes)
+    return {"time": local_iso, "end": end.isoformat(), "price": price, "source": source, **extra}
 
 
 def test_flag_window_peak_counts_market_and_forecast():
     now = datetime(2026, 3, 10, 12, 10, tzinfo=BERLIN)
     entries = [
-        _e("2026-03-10T11:45:00+01:00", 0.30, "market"),  # ended before now
-        _e("2026-03-10T12:00:00+01:00", 0.25, "market"),  # running slot, flagged
-        _e("2026-03-10T12:15:00+01:00", 0.10, "market"),
+        _e("2026-03-10T11:45:00+01:00", 0.30, "market", 15),  # ended before now
+        _e("2026-03-10T12:00:00+01:00", 0.25, "market", 15),  # running slot, flagged
+        _e("2026-03-10T12:15:00+01:00", 0.10, "market", 15),
         _e("2026-03-10T13:00:00+01:00", 0.10, "forecast", p90=0.25, p10=0.0),  # flagged
         _e("2026-03-10T14:00:00+01:00", 0.30, "forecast", p90=0.20, p10=0.0),  # >= flagged
         _e("2026-03-10T15:00:00+01:00", 0.10, "forecast", p90=0.19, p10=0.0),
@@ -216,10 +256,20 @@ def test_flag_window_peak_counts_market_and_forecast():
     assert flag_window(entries, now, key="p90", threshold=5.0, above=True) == ([], False)
 
 
+def test_flag_window_drops_a_slot_at_its_end_although_the_next_one_is_missing():
+    entries = [
+        _e("2026-03-10T12:00:00+01:00", 0.25, "market", 15),
+        _e("2026-03-10T13:00:00+01:00", 0.10, "market", 15),
+    ]
+    for minute, flagged in ((14, entries[:1]), (15, [])):
+        now = datetime(2026, 3, 10, 12, minute, tzinfo=BERLIN)
+        assert flag_window(entries, now, key="p90", threshold=0.2, above=True)[0] == flagged
+
+
 def test_flag_window_negative_uses_p10():
     now = datetime(2026, 3, 10, 12, 0, tzinfo=BERLIN)
     entries = [
-        _e("2026-03-10T12:00:00+01:00", 0.0, "market"),  # 0 is not negative
+        _e("2026-03-10T12:00:00+01:00", 0.0, "market", 15),  # 0 is not negative
         _e("2026-03-10T13:00:00+01:00", 0.05, "forecast", p90=0.1, p10=-0.01),  # flagged via p10
         _e("2026-03-10T14:00:00+01:00", -0.02, "forecast", p90=0.1, p10=-0.05),
         _e("2026-03-10T15:00:00+01:00", 0.05, "forecast", p90=0.1, p10=0.0),
@@ -227,7 +277,7 @@ def test_flag_window_negative_uses_p10():
     flagged, certain = flag_window(entries, now, key="p10", threshold=0.0, above=False)
     assert [e["time"][11:13] for e in flagged] == ["13", "14"]
     assert certain is False
-    entries.insert(1, _e("2026-03-10T12:15:00+01:00", -0.01, "market"))
+    entries.insert(1, _e("2026-03-10T12:15:00+01:00", -0.01, "market", 15))
     flagged, certain = flag_window(entries, now, key="p10", threshold=0.0, above=False)
     assert certain is True and flagged[0]["source"] == "market"
 
@@ -275,9 +325,17 @@ def test_day_summaries_seven_days():
 def test_day_summaries_weights_by_slot_length():
     # 15-min slots at 0.0 for 1 h, then two hourly slots at 0.4: weighted 0.8/3 (unweighted 0.133)
     entries = [
-        _e(f"2026-03-10T0{i // 4}:{(i % 4) * 15:02d}:00+01:00", 0.0, "market") for i in range(4)
+        _e(f"2026-03-10T0{i // 4}:{(i % 4) * 15:02d}:00+01:00", 0.0, "market", 15) for i in range(4)
     ]
     entries.append(_e("2026-03-10T01:00:00+01:00", 0.4, "market"))
     entries.append(_e("2026-03-10T02:00:00+01:00", 0.4, "market"))
     out = day_summaries(entries, BERLIN, date(2026, 3, 10), days=1)
     assert out[0]["mean"] == 0.26667
+
+
+def test_day_summaries_do_not_stretch_a_slot_over_a_gap():
+    entries = [
+        _e("2026-03-10T00:00:00+01:00", 0.0, "market", 15),
+        _e("2026-03-10T01:00:00+01:00", 0.4, "market", 15),
+    ]
+    assert day_summaries(entries, BERLIN, date(2026, 3, 10), days=1)[0]["mean"] == 0.2
