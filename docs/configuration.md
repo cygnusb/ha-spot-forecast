@@ -166,7 +166,8 @@ matches is used. This is the
 
 Today's and tomorrow's prices can be in one list, or in two attributes whose names differ only
 in `today` and `tomorrow`, such as `raw_today` and `raw_tomorrow` of the custom Nordpool
-integration. The list must hold published prices, not predictions.
+integration. The list must hold published prices, not predictions. While Energy-Charts and SMARD
+both fail, tomorrow's are used from 13:00 local time on, when they are published.
 
 The tests cover the lists of the Nordpool, ENTSO-e, EPEX Spot, Energi Data Service, GE-Spot,
 Zonneplan and Frank Energie custom integrations.

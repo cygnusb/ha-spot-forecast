@@ -98,6 +98,48 @@ async def test_outage_of_both_sources_does_not_stop_the_forecast(
         assert a["price"] == pytest.approx(b["price"], abs=1e-5)
 
 
+async def test_tomorrows_prices_are_not_used_before_they_are_published(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+    recorded,
+) -> None:
+    """In an outage, a sensor that already has some for tomorrow: those are predictions."""
+    hass = hass_with_recorder
+    _set_sensor(hass, recorded)
+    entry = await set_up(OPTIONS)
+    coordinator = entry.runtime_data.coordinator
+    sources.serve(prices_status=503)
+    for hour, minute, anchor, sensor_hours in ((12, 59, 22, 0), (13, 0, 23, 24)):
+        freezer.move_to(T10.replace(hour=hour, minute=minute))
+        await coordinator.async_refresh()
+        attributes = hass.states.get(PRICE).attributes
+        assert attributes["stale"] is False
+        assert attributes["anchor_day"] == f"2026-10-{anchor}"
+        assert len(coordinator.ledger.from_sensor) == sensor_hours
+
+
+async def test_a_sensor_with_only_old_prices_is_named_as_the_reason(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+    recorded,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In an outage, a sensor that matched but was not updated since."""
+    hass = hass_with_recorder
+    _set_sensor(hass, recorded)
+    entry = await set_up(OPTIONS)
+    sources.serve(prices_status=503)
+    await advance(hass, freezer, T10 + 2 * DAY)
+    assert hass.states.get(PRICE).attributes["stale"] is True
+    assert f"{SENSOR}: it has no prices for today" in entry.runtime_data.coordinator.last_error
+    assert _warnings(caplog, "it has no prices for today") == 1
+    assert _warnings(caplog, f"Using the prices of {SENSOR}") == 0
+
+
 async def test_sensor_is_not_asked_while_the_prices_are_complete(
     hass_with_recorder: HomeAssistant,
     set_up: SetUp,

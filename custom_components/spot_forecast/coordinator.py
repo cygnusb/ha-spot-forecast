@@ -42,7 +42,14 @@ from .core.ledger import CALIBRATION_DAYS, PRICE, Ledger, Run, statistic_id
 from .core.model import ModelFile
 from .core.output import prices_attribute
 from .core.price_sensor import Reading, find_reading, has_timed_list, read_slots, readings
-from .core.schedule import STALE_AFTER, choose_anchor, is_expired, is_stale, next_run
+from .core.schedule import (
+    POLL_START,
+    STALE_AFTER,
+    choose_anchor,
+    is_expired,
+    is_stale,
+    next_run,
+)
 from .core.zones import ZONES, Zone
 from .issues import (
     async_check_model_age,
@@ -614,8 +621,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         held = self._held(ledger, now)
         known = fill_gaps(official or [], _official(held, ledger))
         market = fill_gaps(known, held)
-        if official is None:  # whatever the sensor has of today and tomorrow
-            missing = [(self._midnight(today), self._midnight(tomorrow + timedelta(days=1)))]
+        if official is None:  # whatever the sensor has of today and, once published, tomorrow
+            published = now.astimezone(self.tz).time() >= POLL_START
+            end = tomorrow + timedelta(days=1) if published else tomorrow
+            missing = [(self._midnight(today), self._midnight(end))]
         else:
             missing = due_gaps(market, self.zone.code, today, tomorrow, now)
         reading: Reading | None = None
@@ -639,6 +648,10 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
                 else:
                     extra = [s for s in slots if missing[0][0] <= s.start < missing[-1][1]]
         filled = fill_gaps(market, extra)
+        if sensor is not None and not problem:
+            start, end = self._midnight(today), self._midnight(tomorrow)
+            if not any(start <= s.start < end for s in filled):
+                problem = "it has no prices for today"
         hours = {utc_hour(s.start) for s in set(filled).difference(known)}
         return _Market(filled, hours, len(filled) > len(market), reading, problem)
 
