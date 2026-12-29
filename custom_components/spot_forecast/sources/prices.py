@@ -78,7 +78,19 @@ async def _filled(
 def _days_to_fill(
     slots: list[MarketSlot], zone: str, start: date, end: date, now: datetime
 ) -> tuple[date, date] | None:
-    """First and last market day of ``start`` … ``end`` with a gap; None without one (blocking).
+    """First and last market day of ``start`` … ``end`` with a gap; None without one (blocking)."""
+    gaps = due_gaps(slots, zone, start, end, now)
+    if not gaps:
+        return None
+    tz = ZoneInfo(ZONES[zone].tz)
+    last = gaps[-1][1] - timedelta(microseconds=1)
+    return gaps[0][0].astimezone(tz).date(), last.astimezone(tz).date()
+
+
+def due_gaps(
+    slots: list[MarketSlot], zone: str, start: date, end: date, now: datetime
+) -> list[tuple[datetime, datetime]]:
+    """The spans of the market days ``start`` … ``end`` whose prices are due and missing (blocking).
 
     Every price through today is due. Tomorrow's are once some of them are there, or from
     ``TOMORROW_DUE`` on: before that, a day without any is not published yet.
@@ -90,16 +102,12 @@ def _days_to_fill(
     published = local.time() >= TOMORROW_DUE or any(s.start >= tomorrow for s in slots)
     end = min(end, today + timedelta(days=1) if published else today)
     if end < start:
-        return None
-    gaps = missing_spans(
+        return []
+    return missing_spans(
         slots,
         datetime.combine(start, time(), tz),
         datetime.combine(end + timedelta(days=1), time(), tz),
     )
-    if not gaps:
-        return None
-    last = gaps[-1][1] - timedelta(microseconds=1)
-    return gaps[0][0].astimezone(tz).date(), last.astimezone(tz).date()
 
 
 async def fetch_price_inputs(

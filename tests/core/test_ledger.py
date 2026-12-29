@@ -432,3 +432,35 @@ def test_copy_is_independent():
     other.add_run(make_run(date(2026, 6, 20)))
     assert led.finalized == set() and date(2026, 6, 20) not in led.runs
     assert other.actual == led.actual and other.actual is not led.actual
+
+
+def test_official_prices_replace_the_sensors_in_the_statistics():
+    day = date(2026, 6, 10)
+    hours = day_hours(day)
+    led = Ledger()
+    led.record_actual(hourly_for([day], 100.0), from_sensor=hours[12:])
+    assert led.from_sensor == set(hours[12:])
+    assert [r.value for r in fin(led)] == [0.1] * 24
+    assert (day, "price") not in led.finalized  # still open
+
+    led.record_actual(Hourly(hours[12], np.full(12, 101.0)))
+    assert led.from_sensor == set()
+    assert [r.value for r in fin(led)] == [0.1] * 12 + [0.101] * 12
+    assert (day, "price") in led.finalized
+    assert fin(led) == []
+
+
+def test_sensor_hours_are_stored_copied_and_pruned():
+    old, new = date(2026, 6, 10), date(2026, 6, 20)
+    led = Ledger()
+    for day in (old, new):
+        led.record_actual(hourly_for([day], 100.0), from_sensor=day_hours(day)[:1])
+    doc = json.loads(json.dumps(led.to_json()))
+    assert Ledger.from_json(doc).from_sensor == led.from_sensor
+    del doc["from_sensor"]  # a file of an earlier version
+    assert Ledger.from_json(doc).from_sensor == set()
+
+    copy = led.copy()
+    copy.prune(5, tz=TZ)
+    assert copy.from_sensor == {day_hours(new)[0]}
+    assert len(led.from_sensor) == 2

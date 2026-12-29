@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -105,6 +106,7 @@ def test_every_config_field_has_label(language):
             "peak_threshold",
             "backfill_days",
             "auto_update",
+            "fallback_price_sensor",
         },
     }
     doc = _load(language)
@@ -114,6 +116,13 @@ def test_every_config_field_has_label(language):
         assert set(body["data_description"]) == expected, f"{language} {section}.{step} help"
         assert all(text.strip() for text in body["data"].values())
         assert all(text.strip() for text in body["data_description"].values())
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_every_options_error_has_a_text(language):
+    source = (PACKAGE / "coordinator.py").read_text(encoding="utf-8")
+    keys = set(re.findall(r'return "(sensor_\w+)"', source))
+    assert keys and set(_load(language)["options"]["error"]) == keys
 
 
 def _strings(node: dict) -> list[str]:

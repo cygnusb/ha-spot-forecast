@@ -57,6 +57,7 @@ async def async_get_config_entry_diagnostics(
             "backfill_runs": sum(run.backfill for run in ledger.runs.values()),
             "finalized_days": len({day for day, _ in ledger.finalized}),
             "actual_hours": len(ledger.actual),
+            "sensor_hours": len(ledger.from_sensor),
         },
         "backfill": {
             "state": coordinator.backfill_state,
