@@ -113,7 +113,8 @@ Widening the backfill window later adds the missing days on the next start.
 
 A forecast run happens:
 
-* on start and whenever the entry is reloaded;
+* once Home Assistant has started (until then the stored prices and forecast are
+  shown), and whenever the entry is reloaded;
 * after each new ECMWF run becomes available on Open-Meteo, four times a day;
 * from 13:00 (Europe/Berlin) every 15 minutes until tomorrow's auction prices
   are published, at the latest until 16:00, then with the new anchor day;
