@@ -271,9 +271,9 @@ No keys, no accounts. The price sensor names both sources in its
 
 ## Languages
 
-The setup flow, options and entity names are in English and German; the
-project website too. The card YAML is labelled in German (with English
-comments), and the documentation is in English.
+The setup flow, options and entity names are in English, German and Dutch; the
+project website and the cards are in English and German. The card YAML is
+labelled in German (with English comments), and the documentation is in English.
 
 ## License
 
