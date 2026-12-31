@@ -1,0 +1,118 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Spot Forecast",
+        "description": "Voorspelt de elektriciteitsprijzen op de day-aheadmarkt voor de komende dagen. De prijzen komen van Energy-Charts en de weergegevens van Open-Meteo. Je hebt geen account of API-sleutel nodig.",
+        "data": {
+          "zone": "Biedzone"
+        },
+        "data_description": {
+          "zone": "Kies de biedzone waarvoor je de elektriciteitsprijzen wilt voorspellen."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Deze biedzone is al ingesteld."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opties voor Spot Forecast",
+        "data": {
+          "surcharge": "Netkosten en belastingen",
+          "vat": "Btw over de marktprijs",
+          "peak_threshold": "Drempel voor prijspieken",
+          "backfill_days": "Historische gegevens aanvullen (dagen)",
+          "auto_update": "Modellen automatisch bijwerken",
+          "fallback_price_sensor": "Alternatieve prijssensor"
+        },
+        "data_description": {
+          "surcharge": "Vul het bedrag in dat je per kWh betaalt aan netkosten, heffingen en belastingen, inclusief btw (EUR/kWh). De sensor voor de totaalprijs en de weergave inclusief kosten op de voorspellingskaart tellen dit bedrag op bij de marktprijs inclusief btw (volgende optie). Vul 0 in om de sensor voor de totaalprijs te verwijderen. De prijssensor, de statistieken en de sensoren voor prijspieken en negatieve prijzen blijven de marktprijs gebruiken.",
+          "vat": "Btw-percentage over de marktprijs. De totaalprijs is de marktprijs × (1 + btw/100) + netkosten en belastingen. Standaard geldt het gebruikelijke tarief voor de biedzone. In Nederland is dat 21%, in Duitsland 19%, in Denemarken en Noorwegen 25% en in Zwitserland 8,1%. In België geldt 6% voor huishoudens en 21% voor bedrijven. Luxemburg hanteert een afwijkend tarief voor elektriciteit. Vul daar het percentage van je factuur in.",
+          "peak_threshold": "Vanaf deze groothandelsprijs telt een uur als prijspiek. Vul de prijs in ct/kWh in, exclusief belastingen en netkosten. De standaardwaarde is gebaseerd op de trainingsgegevens van het model.",
+          "backfill_days": "Bij de eerste start reconstrueert de integratie voorspellingen voor dit aantal dagen in het verleden. Zo kun je direct zien hoe nauwkeurig de voorspellingen waren. Vul 0 in om dit uit te schakelen.",
+          "auto_update": "Controleer dagelijks of er een nieuw voorspellingsmodel voor deze biedzone is en download het indien beschikbaar. De integratie gebruikt het model alleen als het geschikt is voor deze versie en alle controles doorstaat.",
+          "fallback_price_sensor": "Optioneel. Kies een sensor van een andere integratie of een templatesensor met de day-aheadprijzen voor deze biedzone. Spot Forecast gebruikt deze alleen als zowel Energy-Charts als SMARD prijzen missen. Je ziet sensoren met een prijs per kWh en een lijst met tijdstippen. Een attribuut moet per tijdstip de kale beursprijs in EUR/kWh bevatten, zonder btw of toeslagen. Bij het opslaan en bij elke berekening vergelijkt Spot Forecast de lijsten en prijzen met bekende prijzen. Zonder overeenkomst blijft de sensor buiten gebruik. In de documentatie lees je hoe je de waarden met een templatesensor kunt omrekenen."
+        }
+      }
+    },
+    "error": {
+      "sensor_mismatch": "Geen van de prijzen van deze sensor komt overeen met de bekende prijzen. Gebruik de kale beursprijs in EUR/kWh, zonder btw of toeslagen.",
+      "sensor_no_prices": "Deze sensor bevat geen leesbare prijzen. Een attribuut moet een lijst met tijdstippen en prijzen bevatten."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "price": {
+        "name": "Prijs"
+      },
+      "total_price": {
+        "name": "Totaalprijs"
+      },
+      "last_run": {
+        "name": "Laatste berekening"
+      },
+      "model_version": {
+        "name": "Modelversie"
+      },
+      "forecast_error": {
+        "name": "Voorspellingsfout"
+      },
+      "backfill": {
+        "name": "Historische gegevens aanvullen",
+        "state": {
+          "off": "Uit",
+          "pending": "In afwachting",
+          "running": "Bezig",
+          "done": "Voltooid",
+          "failed": "Mislukt"
+        }
+      },
+      "day_0": {
+        "name": "Dag 0"
+      },
+      "day_1": {
+        "name": "Dag 1"
+      },
+      "day_2": {
+        "name": "Dag 2"
+      },
+      "day_3": {
+        "name": "Dag 3"
+      },
+      "day_4": {
+        "name": "Dag 4"
+      },
+      "day_5": {
+        "name": "Dag 5"
+      },
+      "day_6": {
+        "name": "Dag 6"
+      }
+    },
+    "binary_sensor": {
+      "peak_risk": {
+        "name": "Risico op een prijspiek"
+      },
+      "negative_price": {
+        "name": "Negatieve prijs"
+      }
+    }
+  },
+  "issues": {
+    "model_outdated": {
+      "title": "Het model van Spot Forecast is verouderd",
+      "description": "Voorspellingsmodel {version} is getraind met gegevens tot en met {cutoff}. Dat is meer dan {max_age} dagen geleden. Naarmate de markt verandert, worden de voorspellingen minder nauwkeurig. Schakel automatische modelupdates in bij de opties of werk de integratie Spot Forecast bij om een nieuwer model te krijgen."
+    },
+    "model_future": {
+      "title": "De datum van het model van Spot Forecast ligt in de toekomst",
+      "description": "Volgens voorspellingsmodel {version} lopen de trainingsgegevens tot en met {cutoff}. Dat is meer dan {max_ahead} dagen vanaf vandaag. Controleer de datum en tijd van het systeem waarop Home Assistant draait. Als die kloppen, bevat het modelbestand een fout. Werk dan de integratie Spot Forecast bij."
+    },
+    "forecast_stale": {
+      "title": "Spot Forecast {zone}: geen nieuwe voorspelling",
+      "description": "Sinds {since} is het niet gelukt om een nieuwe voorspelling te berekenen. De laatste foutmelding was:\n\n`{error}`\n\nNa een geslaagde berekening blijft de voorspelling maximaal 36 uur zichtbaar. Daarna zie je alleen de bekende prijzen. Spot Forecast probeert het automatisch minstens eens per 3 uur opnieuw. Deze melding verdwijnt zodra een berekening slaagt. Als een gegevensbron niet beschikbaar is, kun je alleen afwachten. Herlaad de integratie om het direct opnieuw te proberen."
+    }
+  }
+}
