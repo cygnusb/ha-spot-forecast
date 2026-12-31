@@ -281,7 +281,7 @@ async def test_a_sensor_that_loads_later_is_used_once_home_assistant_has_started
     recorded,
     before: str | None,
 ) -> None:
-    """A restart in an outage: the run at setup comes before the sensor has its prices."""
+    """The first online run can use a sensor that loads later during startup."""
     hass = hass_with_recorder
     _set_sensor(hass, recorded)
     entry = await set_up(OPTIONS)
@@ -295,8 +295,6 @@ async def test_a_sensor_that_loads_later_is_used_once_home_assistant_has_started
     hass.set_state(CoreState.not_running)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.states.get(PRICE).attributes["stale"] is True
-
     _set_sensor(hass, recorded)
     await _started(hass)
     attributes = hass.states.get(PRICE).attributes
@@ -308,7 +306,7 @@ async def test_a_sensor_that_loads_later_is_used_once_home_assistant_has_started
 
 
 @pytest.mark.parametrize(("status", "factor"), [(200, 1.0), (503, 1.0), (503, 1.19)])
-async def test_no_second_run_after_the_start_when_the_sensor_was_there_or_not_needed(
+async def test_restart_restores_prices_then_runs_once_after_start(
     hass_with_recorder: HomeAssistant,
     set_up: SetUp,
     sources: Sources,
@@ -327,12 +325,20 @@ async def test_no_second_run_after_the_start_when_the_sensor_was_there_or_not_ne
         hass.states.async_remove(SENSOR)
     else:
         _set_sensor(hass, recorded, factor=factor)
+    prices = hass.states.get(PRICE).attributes["prices"]
     hass.set_state(CoreState.not_running)
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    with patch.object(entry.runtime_data.coordinator, "async_refresh") as refresh:
+    with patch.object(
+        SpotForecastCoordinator,
+        "_async_run",
+        autospec=True,
+        side_effect=SpotForecastCoordinator._async_run,
+    ) as run:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        run.assert_not_called()
+        assert hass.states.get(PRICE).attributes["prices"] == prices
         await _started(hass)
-    refresh.assert_not_called()
+        run.assert_awaited_once()
 
 
 async def test_no_second_run_when_the_entry_is_reloaded_while_the_sensor_is_missing(

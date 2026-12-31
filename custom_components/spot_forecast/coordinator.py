@@ -41,7 +41,7 @@ from .core.ingest import MarketSlot, fill_gaps, hourly_prices, utc_hour
 from .core.ledger import CALIBRATION_DAYS, PRICE, Ledger, Run, statistic_id
 from .core.model import ModelFile
 from .core.output import prices_attribute
-from .core.price_sensor import Reading, find_reading, has_timed_list, read_slots, readings
+from .core.price_sensor import Reading, find_reading, read_slots, readings
 from .core.schedule import (
     POLL_START,
     STALE_AFTER,
@@ -171,7 +171,7 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         # the fallback sensor that last matched the official prices, and where it has them
         self._checked_sensor: tuple[str, Reading] | None = None
         self._sensor_logged = ""  # the last message about the fallback sensor, logged once
-        self._sensor_late = False  # it was needed while Home Assistant was still starting
+        self._defer_refresh = hass.state is not CoreState.running
         self._p90_off = dict(model.p90_offsets)
         self._p10_off = dict(model.p10_offsets)
         self._accuracy: dict = {}
@@ -333,12 +333,18 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
 
     async def _async_update_locked(self) -> SpotData:
         now = dt_util.utcnow()
+        if self._defer_refresh:
+            # Publish the Store snapshot without waiting for any external source.
+            return self._build(now)
         async_check_model_age(self.hass, self.config_entry.entry_id, self.model, self._today(now))
         ledger = self._ledger.copy()
         try:
             ran = await self._async_run(now, ledger)
         except Exception as err:
             if not self._market and _latest_live_run(ledger) is None:
+                if self._started:
+                    self.last_error = _reason(err)
+                    self._record_attempt(ok=False, now=now)
                 raise UpdateFailed(f"no forecast yet and nothing stored: {err}") from err
             # only the first failure in a row is a warning; the retries log at debug level. A
             # restart clears Home Assistant's log, so an outage it interrupts is logged again.
@@ -583,11 +589,6 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         market = await self.hass.async_add_executor_job(
             self._with_sensor, ledger, official, None if state is None else state.attributes, now
         )
-        self._sensor_late = (
-            bool(market.problem)
-            and self.hass.state is not CoreState.running
-            and (state is None or not has_timed_list(state.attributes))
-        )
         reading = market.reading
         self._checked_sensor = None if sensor is None or reading is None else (sensor, reading)
         if error is not None and market.problem:
@@ -752,13 +753,14 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
         self._unsub_tick = async_track_time_change(
             self.hass, self._async_tick, minute=(0, 15, 30, 45), second=0
         )
-        self._schedule_next_run(dt_util.utcnow())
         self._unsub_stop = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
         )
         self.config_entry.async_on_unload(self._async_on_unload)
-        if self._sensor_late:
+        if self._defer_refresh:
             self.config_entry.async_on_unload(async_at_started(self.hass, self._async_on_started))
+            return
+        self._schedule_next_run(dt_util.utcnow())
         self._maybe_start_backfill()
 
     @callback
@@ -817,9 +819,8 @@ class SpotForecastCoordinator(DataUpdateCoordinator[SpotData]):
 
     @callback
     def _async_on_started(self, _hass: HomeAssistant) -> None:
-        """Run again: at setup the integration of the fallback sensor was still loading."""
-        if self._unsub_run is not None:
-            self._unsub_run()
+        """Fetch fresh data once other integrations have loaded their sensors."""
+        self._defer_refresh = False
         self._on_run_due(dt_util.utcnow())
 
     @callback
