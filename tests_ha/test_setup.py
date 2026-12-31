@@ -22,8 +22,14 @@ from homeassistant.components.recorder.statistics import (
     get_metadata,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
@@ -638,6 +644,30 @@ async def test_statistics_the_recorder_lacks_after_its_last_row_are_written_agai
     price = await stat_rows(hass, STAT_PRICE)
     assert datetime.fromtimestamp(price[-1]["start"], UTC) == datetime(2026, 10, 23, 21, tzinfo=UTC)
     assert len(await stat_rows(hass, STAT_H1)) == 24
+
+
+async def test_cold_start_retries_in_background(
+    hass_with_recorder: HomeAssistant,
+    set_up: SetUp,
+    sources: Sources,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    hass = hass_with_recorder
+    hass.set_state(CoreState.not_running)
+    sources.fail_all()
+    entry = await set_up()
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(PRICE) is not None
+
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not entry.runtime_data.coordinator.last_update_success
+
+    sources.serve()
+    await advance(hass, freezer, T10 + timedelta(minutes=21))
+    assert entry.runtime_data.coordinator.last_update_success
+    assert hass.states.get(PRICE).attributes["prices"]
 
 
 async def test_setup_retries_without_data(
