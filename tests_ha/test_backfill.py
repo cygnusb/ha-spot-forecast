@@ -19,11 +19,11 @@ from zoneinfo import ZoneInfo
 
 from conftest import MODEL_FIXTURES, PREVIOUS_RUNS_URL, T10, SetUp, Sources, advance, stat_rows
 from freezegun.api import FrozenDateTimeFactory
+from ha_testing import AiohttpClientMocker
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 import numpy as np
 import pytest
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.spot_forecast import backfill as backfill_module
 from custom_components.spot_forecast.const import CONF_BACKFILL_DAYS, DOMAIN

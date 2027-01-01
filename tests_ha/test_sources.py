@@ -7,13 +7,10 @@ import gzip
 import json
 import re
 
+from ha_testing import AiohttpClientMocker, AiohttpClientMockResponse
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import pytest
-from pytest_homeassistant_custom_component.test_util.aiohttp import (
-    AiohttpClientMocker,
-    AiohttpClientMockResponse,
-)
 from yarl import URL
 
 from custom_components.spot_forecast.core.ingest import parse_open_meteo

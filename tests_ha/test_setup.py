@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from conftest import T10, SetUp, Sources, advance, stat_rows
 from freezegun.api import FrozenDateTimeFactory
+from ha_testing import AiohttpClientMocker, MockConfigEntry, async_fire_time_changed
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
     get_metadata,
@@ -34,11 +35,6 @@ from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.spot_forecast import coordinator as coordinator_module
 from custom_components.spot_forecast import sensor, store
