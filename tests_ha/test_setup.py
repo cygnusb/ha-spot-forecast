@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 import logging
+import sys
 import threading
 from typing import Any
 from unittest.mock import patch
@@ -851,6 +852,18 @@ async def test_removing_the_entry_deletes_its_store(
     assert len(await stat_rows(hass, STAT_PRICE)) == rows > 0  # statistics are kept
 
 
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="annotations are evaluated lazily from 3.14")
+def test_store_annotations_are_never_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HA 2027.1's Store annotates a parameter with a name it imports for type checking only."""
+    source = "def init(self, *, serialize_in_event_loop: bool = True, owner: Missing = None): ..."
+    namespace: dict[str, Any] = {}
+    # dont_inherit: this module's `annotations` future import would make them strings
+    exec(compile(source, "storage", "exec", dont_inherit=True), namespace)
+    monkeypatch.setattr(store.Store, "__init__", namespace["init"])
+
+    assert store._thread_safe_store_kwargs() == {"serialize_in_event_loop": False}
+
+
 def _hold(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, ...]:
     """Make the next price fetch wait: returns (fetch entered, release it, it was cancelled)."""
     entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -870,15 +883,15 @@ def _hold(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, ...]:
 
 
 async def _remove_while_held(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """Remove ``entry`` while a run waits in a held fetch, past every unload timeout."""
+    """Remove ``entry`` while a run waits in a held fetch, past the unload's timeout."""
     coordinator = entry.runtime_data.coordinator
     remove = hass.async_create_task(hass.config_entries.async_remove(entry.entry_id))
     while coordinator._started:  # until the unload waits for the run lock
         await asyncio.sleep(0)
     await asyncio.sleep(0)
-    # the loop clock is frozen too: let the unload's waits run out (HA's own is 10 s)
+    # the loop clock is frozen too: let the unload's wait run out, but not HA's own of 10 s
     async_fire_time_changed(
-        hass, dt_util.utcnow() + timedelta(seconds=coordinator_module.UNLOAD_WAIT + 11)
+        hass, dt_util.utcnow() + timedelta(seconds=coordinator_module.UNLOAD_WAIT + 1)
     )
     assert await remove
 

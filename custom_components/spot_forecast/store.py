@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from datetime import datetime
-import inspect
 import logging
 from typing import Any
 
@@ -43,7 +42,9 @@ def _thread_safe_store_kwargs() -> dict[str, Any]:
     From 2025.12 the Store serialises in the event loop unless told otherwise; before that
     it always called ``data_func`` and serialised in a worker thread.
     """
-    if "serialize_in_event_loop" in inspect.signature(Store.__init__).parameters:
+    # Not inspect.signature(): on Python 3.14 it evaluates the annotations, and from 2027.1
+    # one of them names a class that storage.py imports for type checking only.
+    if "serialize_in_event_loop" in (Store.__init__.__kwdefaults__ or {}):
         return {"serialize_in_event_loop": False}
     return {}
 

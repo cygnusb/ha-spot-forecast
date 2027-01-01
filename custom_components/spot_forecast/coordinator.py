@@ -62,7 +62,9 @@ from .sources.open_meteo import check_hydro_history, fetch_forecast, fetch_hydro
 from .sources.prices import due_gaps, fetch_price_inputs, fetch_prices
 from .store import ForecastStore, StoredState
 
-UNLOAD_WAIT = 10  # seconds a run in flight may take to finish during unload
+# Seconds a run in flight may take to finish during unload. Below the 10 s Home Assistant
+# waits for the unload, so the flush is written before a removed entry's file is deleted.
+UNLOAD_WAIT = 8
 _LOGGER = logging.getLogger(__name__)
 
 MARKET_KEEP_DAYS = 3  # market slots kept for display and in the Store, before today
