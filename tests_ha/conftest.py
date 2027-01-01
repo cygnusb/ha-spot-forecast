@@ -17,23 +17,19 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from freezegun.api import FrozenDateTimeFactory
+from ha_testing import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_wait_recording_done,
+)
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
-from pytest_homeassistant_custom_component.components.recorder.common import (
-    async_wait_recording_done,
-)
-from pytest_homeassistant_custom_component.test_util.aiohttp import (
-    AiohttpClientMocker,
-    AiohttpClientMockResponse,
-)
 
 # The tests import `custom_components.spot_forecast` the way Home Assistant loads it,
 # so the repo root has to be on sys.path; pytest only adds the test directory.
@@ -60,8 +56,6 @@ from custom_components.spot_forecast.core.zones import (
     SMARD_IDS,
 )
 from custom_components.spot_forecast.sources import http
-
-pytest_plugins = "pytest_homeassistant_custom_component"
 
 FIXTURES = Path(__file__).parent / "fixtures"
 # A copy of the model and backfill file the tests were written against. The integration's

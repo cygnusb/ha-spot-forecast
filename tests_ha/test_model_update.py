@@ -16,11 +16,11 @@ from pathlib import Path
 
 from conftest import MODELS_BASE, T10, SetUp, Sources, advance
 from freezegun.api import FrozenDateTimeFactory
+from ha_testing import MockConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.spot_forecast import model_loader, model_update
 from custom_components.spot_forecast.const import (

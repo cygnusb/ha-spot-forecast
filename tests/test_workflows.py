@@ -134,6 +134,7 @@ def test_every_job_has_a_timeout(workflow):
                 "tests",
                 "tests-training",
                 "tests-homeassistant",
+                "tests-homeassistant-beta",
                 "docs",
                 "model-age",
                 "lint",
@@ -352,16 +353,20 @@ def test_validate_workflow_has_matrix_floor_and_latest():
     hacs = next(s for s in jobs["hacs"]["steps"] if s.get("uses") == "hacs/action@main")
     assert hacs["with"]["category"] == "integration"
     include = jobs["tests-homeassistant"]["strategy"]["matrix"]["include"]
-    floor = next(e for e in include if "==" in e["phcc"])
+    floor = next(e for e in include if "==" in e["plugin"])
     latest = next(e for e in include if e.get("check_latest"))
-    assert floor["phcc"] == "pytest-homeassistant-custom-component==0.13.181"
+    assert floor["plugin"] == "pytest-homeassistant-custom-component==0.13.181"
     assert floor["python"] == "3.13"
     assert "josepy<2" in floor["extra"].split()
-    assert latest["phcc"] == "pytest-homeassistant-custom-component"
+    assert latest["plugin"] == "pytest-homeassistant"
     assert latest["python"] == "3.14"
     ha_steps = jobs["tests-homeassistant"]["steps"]
     _step(ha_steps, "pytest tests_ha")
     assert _step(ha_steps, "pypi.org/pypi/homeassistant")["if"] == "matrix.check_latest"
+    beta = jobs["tests-homeassistant-beta"]
+    assert "schedule" in beta["if"] and "workflow_dispatch" in beta["if"]
+    _step(beta["steps"], 'pip install "pytest-homeassistant>=2026.12.0b0"')
+    _step(beta["steps"], "pytest tests_ha")
     _step(jobs["tests"]["steps"], "pip install -r tests/requirements.txt")
     _step(jobs["lint"]["steps"], "pip install ruff==0.16.5")
     age = _step(jobs["model-age"]["steps"], "python tools/check_model_age.py")
